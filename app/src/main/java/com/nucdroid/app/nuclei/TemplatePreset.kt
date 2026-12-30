@@ -41,7 +41,7 @@ enum class TemplatePreset(
             "http/exposures/configs/laravel-env.yaml",
             "http/exposures/configs/exposed-gitignore.yaml"
         ),
-        flags = "-severity info,low,medium,high,critical -rl 50 -c 25 -timeout 10 -retries 0",
+        flags = "-insecure -severity info,low,medium,high,critical -rl 50 -c 25 -timeout 10 -retries 0",
         note = null,
         durationHint = "target selesai < 30 detik"
     ),
@@ -52,7 +52,7 @@ enum class TemplatePreset(
             "http/vulnerabilities",
             "http/exposures"
         ),
-        flags = "-severity low,medium,high,critical -rl 50 -c 25 -timeout 10 -retries 0",
+        flags = "-insecure -severity low,medium,high,critical -rl 50 -c 25 -timeout 10 -retries 0",
         note = "Preset Kerentanan menjalankan template vulnerabilities + exposures tanpa severity info. " +
             "Jumlah template ribuan sehingga proses bisa memakan beberapa menit di HP.",
         durationHint = "perkiraan beberapa menit (bergantung target)",
@@ -65,7 +65,7 @@ enum class TemplatePreset(
             "http/misconfiguration",
             "http/exposures"
         ),
-        flags = "-severity info,low,medium,high,critical -rl 50 -c 25 -timeout 10 -retries 0",
+        flags = "-insecure -severity info,low,medium,high,critical -rl 50 -c 25 -timeout 10 -retries 0",
         note = "Preset Misconfig + Exposure memuat folder misconfiguration dan exposures. " +
             "Ratusan template, perkiraan 1–3 menit di HP.",
         durationHint = "perkiraan 1–3 menit",
@@ -75,7 +75,7 @@ enum class TemplatePreset(
         id = "cve",
         label = "CVE",
         folders = listOf("http/cves"),
-        flags = "-severity medium,high,critical -rl 50 -c 25 -timeout 10 -retries 0",
+        flags = "-insecure -severity medium,high,critical -rl 50 -c 25 -timeout 10 -retries 0",
         note = "Preset CVE berisi 4943 template. Loading awal lama di HP; gunakan saat perangkat siap dan koneksi stabil.",
         durationHint = "loading lama di HP (4943 template)",
         warningLevel = WarningLevel.YELLOW
@@ -84,7 +84,7 @@ enum class TemplatePreset(
         id = "login",
         label = "Default Login",
         folders = listOf("http/default-logins"),
-        flags = "-severity low,medium,high,critical -rl 50 -c 25 -timeout 10 -retries 0",
+        flags = "-insecure -severity low,medium,high,critical -rl 50 -c 25 -timeout 10 -retries 0",
         note = "Preset Default Login memuat folder default-logins tanpa severity info.",
         durationHint = "perkiraan < 1 menit",
         warningLevel = WarningLevel.NONE
@@ -99,7 +99,7 @@ enum class TemplatePreset(
         id = "dast",
         label = "DAST / Fuzzing (SQLi, XSS)",
         folders = listOf("http/fuzzing"),
-        flags = "-dast -severity low,medium,high,critical -rl 30 -c 10 -timeout 10 -retries 0",
+        flags = "-dast -insecure -severity low,medium,high,critical -rl 30 -c 10 -timeout 10 -retries 0",
         note = "Mode DAST mengirim payload serangan ke parameter URL/form, lebih lambat dari preset lain, " +
             "dan hanya untuk target yang kamu punya izin mengujinya.",
         durationHint = "lebih lambat (rate limit 30, concurrency 10)",

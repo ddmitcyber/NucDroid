@@ -418,6 +418,20 @@ class ScanService : Service() {
             }
             // Pastikan -jsonl, -nc, -duc, -ni ada dan -stats tidak ikut.
             executionCommand = CommandValidator.ensureRequiredFlags(executionCommand)
+            // Flag -insecure hanya dipakai bila binary mendukungnya. Build Nuclei baru
+            // (mis. v3.11.1) menolak flag itu (exit 2) dan sudah menerima sertifikat
+            // target tanpa verifikasi TLS secara default.
+            if (CommandValidator.tokenize(executionCommand).any { it == "-insecure" }) {
+                val insecureSupported = withContext(Dispatchers.IO) { manager.supportsInsecureFlag() }
+                if (!insecureSupported) {
+                    executionCommand = CommandValidator.removeFlag(executionCommand, "-insecure")
+                    ScanStateHolder.appendLine(
+                        "[WARN] Flag -insecure dilewati: binary Nuclei ini tidak mengenalnya. " +
+                            "Nuclei tetap menerima sertifikat target tanpa verifikasi TLS (perilaku default).",
+                        "info"
+                    )
+                }
+            }
             ScanStateHolder.setCommand(executionCommand)
             ScanStateHolder.appendLine("[INFO] Target final: $effectiveTarget", "info")
             ScanStateHolder.appendLine("[INFO] Perintah Nuclei lengkap: $executionCommand", "info")

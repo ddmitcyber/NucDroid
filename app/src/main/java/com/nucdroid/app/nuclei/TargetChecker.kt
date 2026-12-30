@@ -1,14 +1,13 @@
 package com.nucdroid.app.nuclei
 
 import com.nucdroid.app.ai.CommandValidator
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
+import java.net.URI
 import java.net.UnknownHostException
-import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
 data class TargetCheckResult(
@@ -18,25 +17,22 @@ data class TargetCheckResult(
     val elapsedMs: Long = 0L,
     val errorType: String? = null,
     val detail: String? = null,
-    val summary: String = ""
+    val summary: String = "",
+    val certificateTrusted: Boolean? = null,
+    val certificateNote: String? = null
 )
 
 /**
- * Cek sederhana sebelum scan: HTTP GET ke target dengan timeout total 10 detik.
- * Hasilnya memberi tahu pengguna apakah target bisa dijangkau sebelum Nuclei
- * memuat template dan memulai pemindaian panjang.
+ * Cek sederhana sebelum scan: HTTP GET ke target memakai ScannerHttpClient
+ * (trust-all untuk target scan, timeout 5 detik, redirect maksimal 5x termasuk
+ * http -> https). Hasilnya memberi tahu pengguna apakah target bisa dijangkau
+ * dan kondisi sertifikatnya sebelum Nuclei memuat template.
  */
 object TargetChecker {
 
-    private const val TIMEOUT_SECONDS = 10L
+    private const val TIMEOUT_SECONDS = ScannerHttpClient.TIMEOUT_SECONDS.toLong()
 
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .readTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .writeTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .callTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val client = ScannerHttpClient.newClient()
 
     fun check(rawTarget: String): TargetCheckResult {
         val target = CommandValidator.normalizeTarget(rawTarget)
@@ -50,29 +46,106 @@ object TargetChecker {
             )
         }
         val startedAt = System.currentTimeMillis()
-        return try {
+        var current = target
+        var redirects = 0
+        while (true) {
             val request = Request.Builder()
-                .url(target)
+                .url(current)
                 .get()
                 .header("User-Agent", "NucDroid-TargetCheck")
                 .build()
-            client.newCall(request).execute().use { response ->
+            val response = try {
+                client.newCall(request).execute()
+            } catch (e: Exception) {
                 val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
-                val code = response.code
-                TargetCheckResult(
+                return classify(e, elapsed).copy(target = target)
+            }
+
+            var nextUrl: String? = null
+            var result: TargetCheckResult? = null
+            response.use { resp ->
+                val code = resp.code
+                if (code in 300..399) {
+                    if (redirects >= ScannerHttpClient.MAX_REDIRECTS) {
+                        val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
+                        result = TargetCheckResult(
+                            target = target,
+                            reachable = false,
+                            statusCode = code,
+                            elapsedMs = elapsed,
+                            errorType = "REDIRECT",
+                            detail = "Redirect melebihi batas ${ScannerHttpClient.MAX_REDIRECTS}x.",
+                            summary = "Redirect melebihi batas ${ScannerHttpClient.MAX_REDIRECTS}x (${elapsed}ms)."
+                        )
+                    } else {
+                        val next = ScannerHttpClient.resolveRedirect(current, resp.header("Location"))
+                        if (next != null) {
+                            nextUrl = next
+                        } else {
+                            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
+                            result = TargetCheckResult(
+                                target = target,
+                                reachable = false,
+                                statusCode = code,
+                                elapsedMs = elapsed,
+                                errorType = "REDIRECT",
+                                detail = "Location redirect tidak valid.",
+                                summary = "Redirect tidak valid (${elapsed}ms)."
+                            )
+                        }
+                    }
+                } else {
+                    result = successResult(target, current, code, startedAt)
+                }
+            }
+            result?.let { return it }
+            val next = nextUrl
+            if (next == null) {
+                val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
+                return TargetCheckResult(
                     target = target,
-                    reachable = true,
-                    statusCode = code,
+                    reachable = false,
                     elapsedMs = elapsed,
-                    detail = "HTTP $code dalam ${elapsed}ms",
-                    summary = "Target terjangkau: HTTP $code, waktu respons ${elapsed}ms."
+                    errorType = "REDIRECT",
+                    summary = "Redirect gagal (${elapsed}ms)."
                 )
             }
-        } catch (e: Exception) {
-            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
-            val classified = classify(e, elapsed)
-            classified.copy(target = target)
+            current = next
+            redirects++
         }
+    }
+
+    private fun successResult(
+        target: String,
+        finalUrl: String,
+        code: Int,
+        startedAt: Long
+    ): TargetCheckResult {
+        val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
+        val isHttps = finalUrl.startsWith("https://", ignoreCase = true)
+        val certIssue = if (isHttps) {
+            val uri = runCatching { URI(finalUrl) }.getOrNull()
+            val host = uri?.host
+            if (!host.isNullOrBlank()) {
+                val port = if (uri.port > 0) uri.port else 443
+                ScannerHttpClient.validateCertificate(host, port)
+            } else null
+        } else null
+        val certNote = when {
+            !isHttps -> "Sertifikat: tidak berlaku (HTTP tanpa TLS)."
+            certIssue != null -> "Sertifikat: bermasalah/tidak terpercaya, diterima mode scanner — $certIssue"
+            else -> "Sertifikat: valid."
+        }
+        return TargetCheckResult(
+            target = target,
+            reachable = true,
+            statusCode = code,
+            elapsedMs = elapsed,
+            detail = "HTTP $code dalam ${elapsed}ms",
+            summary = "Target terjangkau: HTTP $code, waktu respons ${elapsed}ms. $certNote",
+            certificateTrusted = if (!isHttps) null else certIssue == null,
+            certificateNote = certNote
+        )
     }
 
     private fun classify(error: Exception, elapsedMs: Long): TargetCheckResult {

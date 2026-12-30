@@ -137,6 +137,13 @@ object CommandValidator {
         return joinTokens(normalizeTokens(tokens))
     }
 
+    /** Membuang satu flag (tanpa nilai) dari perintah, mis. -insecure yang tidak didukung binary. */
+    fun removeFlag(command: String, flag: String): String {
+        val tokens = runCatching { tokenize(command) }.getOrNull() ?: return command
+        if (tokens.isEmpty() || tokens.first() != "nuclei") return command
+        return joinTokens(tokens.filterNot { it.equals(flag, ignoreCase = true) })
+    }
+
     fun ensureRequiredFlagArgs(tokens: List<String>): List<String> {
         if (tokens.isEmpty() || tokens.first() != "nuclei") return tokens
         return normalizeTokens(tokens)

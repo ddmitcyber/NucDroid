@@ -1,21 +1,19 @@
 package com.nucdroid.app.nuclei
 
-import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
-import java.net.InetSocketAddress
-import java.net.Proxy
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentHashMap
 
 /** Respons HTTP mentah untuk crawler DAST (dipisah agar bisa diuji tanpa jaringan). */
 data class DastHttpResponse(
     val code: Int,
     val body: String,
     val location: String?,
-    val error: String? = null
+    val error: String? = null,
+    /** Terisi jika validasi TLS normal menolak sertifikat target (diterima mode scanner). */
+    val certIssue: String? = null
 ) {
     val sizeBytes: Int get() = body.toByteArray(Charsets.UTF_8).size
 }
@@ -25,33 +23,22 @@ interface DastHttpFetcher {
 }
 
 /**
- * Fetcher produksi: OkHttp, timeout 5 detik per request, redirect diikuti manual
- * oleh crawler. HTTP/1.1 dipaksa karena sebagian target (mis. demo.testfire.net)
- * bermasalah saat negosiasi HTTP/2.
+ * Fetcher produksi: memakai ScannerHttpClient (trust-all untuk target scan),
+ * timeout 5 detik per request, redirect diikuti manual oleh crawler. HTTP/1.1
+ * dipaksa karena sebagian target (mis. demo.testfire.net) bermasalah saat
+ * negosiasi HTTP/2.
  */
 class OkHttpDastFetcher(proxyUrl: String? = null) : DastHttpFetcher {
 
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .protocols(listOf(Protocol.HTTP_1_1))
-        .connectTimeout(DastCrawler.REQUEST_TIMEOUT_SECONDS.toLong(), TimeUnit.SECONDS)
-        .readTimeout(DastCrawler.REQUEST_TIMEOUT_SECONDS.toLong(), TimeUnit.SECONDS)
-        .callTimeout(DastCrawler.REQUEST_TIMEOUT_SECONDS.toLong(), TimeUnit.SECONDS)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .retryOnConnectionFailure(false)
-        .apply {
-            if (!proxyUrl.isNullOrBlank()) {
-                val uri = runCatching { URI(proxyUrl) }.getOrNull()
-                val host = uri?.host
-                val port = uri?.port ?: -1
-                if (!host.isNullOrBlank() && port > 0) {
-                    proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port)))
-                }
-            }
-        }
-        .build()
+    private val client = ScannerHttpClient.newClient(proxyUrl)
+    private val checkedHosts = ConcurrentHashMap.newKeySet<String>()
+
+    @Volatile
+    var certificateIssue: String? = null
+        private set
 
     override fun fetch(url: String): DastHttpResponse? {
+        checkCertificateOnce(url)
         return try {
             val request = Request.Builder()
                 .url(url)
@@ -72,16 +59,34 @@ class OkHttpDastFetcher(proxyUrl: String? = null) : DastHttpFetcher {
                 } else {
                     ""
                 }
-                DastHttpResponse(response.code, body, response.header("Location"), readError)
+                DastHttpResponse(
+                    code = response.code,
+                    body = body,
+                    location = response.header("Location"),
+                    error = readError,
+                    certIssue = certificateIssue
+                )
             }
         } catch (error: Exception) {
             DastHttpResponse(
                 code = 0,
                 body = "",
                 location = null,
-                error = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
+                error = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName,
+                certIssue = certificateIssue
             )
         }
+    }
+
+    private fun checkCertificateOnce(url: String) {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return
+        if (!uri.scheme.equals("https", ignoreCase = true)) return
+        val host = uri.host ?: return
+        val port = if (uri.port > 0) uri.port else 443
+        val key = "$host:$port"
+        if (!checkedHosts.add(key)) return
+        val issue = ScannerHttpClient.validateCertificate(host, port)
+        if (!issue.isNullOrBlank()) certificateIssue = issue
     }
 
     private companion object {
@@ -122,7 +127,7 @@ object DastCrawler {
     const val MAX_REQUESTS = 25
     const val MAX_CHILD_PAGES = 10
     const val MAX_URLS = 20
-    const val MAX_REDIRECTS = 3
+    const val MAX_REDIRECTS = ScannerHttpClient.MAX_REDIRECTS
     const val REQUEST_TIMEOUT_SECONDS = 5
 
     val PRIORITY_PARAMS = listOf(
@@ -245,6 +250,14 @@ object DastCrawler {
         var totalLinks = 0
         var totalForms = 0
         var childOrder = 0
+        var certWarningLogged = false
+
+        fun logCertIssueOnce(issue: String?) {
+            if (certWarningLogged || issue.isNullOrBlank()) return
+            certWarningLogged = true
+            onLog("[DAST-CRAWL] Sertifikat target bermasalah/tidak terpercaya, tetap dilanjutkan mode scanner.")
+            onLog("[DAST-CRAWL] Detail sertifikat: $issue")
+        }
 
         val candidates = LinkedHashMap<String, Candidate>()
         val childMap = LinkedHashMap<String, ChildEntry>()
@@ -275,7 +288,7 @@ object DastCrawler {
             while (true) {
                 if (budget <= 0) {
                     val message = "anggaran request ($MAX_REQUESTS) habis"
-                    onLog("[DAST-CRAWL] GET $current GAGAL: $message")
+                    onLog("[DAST-CRAWL] GET $current -> GAGAL: $message")
                     return FetchOutcome(url, current, 0, "", message)
                 }
                 budget--
@@ -283,11 +296,12 @@ object DastCrawler {
                 val response = http.fetch(current)
                 if (response == null) {
                     val message = "tidak ada respons dari fetcher"
-                    onLog("[DAST-CRAWL] GET $current GAGAL: $message")
+                    onLog("[DAST-CRAWL] GET $current -> GAGAL: $message")
                     return FetchOutcome(url, current, 0, "", message)
                 }
+                logCertIssueOnce(response.certIssue)
                 if (!response.error.isNullOrBlank()) {
-                    onLog("[DAST-CRAWL] GET $current GAGAL: ${response.error}")
+                    onLog("[DAST-CRAWL] GET $current -> GAGAL: ${response.error}")
                     return FetchOutcome(url, current, response.code, "", response.error)
                 }
                 if (response.code in 300..399) {
@@ -319,6 +333,13 @@ object DastCrawler {
         }
 
         fun consumePage(outcome: FetchOutcome): PageParse? {
+            // Setiap percobaan GET dihitung sebagai halaman yang dikunjungi, termasuk
+            // yang gagal, supaya ringkasan tidak pernah salah melaporkan 0 halaman.
+            visitedPages++
+            if (outcome.code == 0) {
+                // Error jaringan/TLS sudah dicatat sebagai baris GAGAL di fetchPage.
+                return null
+            }
             if (outcome.code !in 200..299) {
                 onLog(
                     "[DAST-CRAWL] GET ${outcome.requestedUrl} -> status ${outcome.code}, " +
@@ -355,7 +376,6 @@ object DastCrawler {
                 }
                 addCandidate("$base?$query")
             }
-            visitedPages++
             totalLinks += parsed.linkCount
             totalForms += parsed.forms.size
             return parsed
@@ -443,11 +463,16 @@ object DastCrawler {
             requestsMade++
             val relative = guess.removePrefix(origin).ifEmpty { "/" }
             val response = http.fetch(guess)
+            logCertIssueOnce(response?.certIssue)
             when {
-                response == null ->
-                    onLog("[DAST] Tebakan $relative -> gagal (tidak ada respons), dibuang")
-                !response.error.isNullOrBlank() ->
-                    onLog("[DAST] Tebakan $relative -> gagal (${response.error}), dibuang")
+                response == null -> {
+                    kept.add(guess)
+                    onLog("[DAST] Tebakan $relative -> error jaringan (tidak ada respons), bukan 404, tidak dibuang")
+                }
+                !response.error.isNullOrBlank() -> {
+                    kept.add(guess)
+                    onLog("[DAST] Tebakan $relative -> error jaringan (${response.error}), bukan 404, tidak dibuang")
+                }
                 response.code == 404 ->
                     onLog("[DAST] Tebakan $relative -> 404, dibuang")
                 else -> {

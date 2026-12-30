@@ -690,6 +690,23 @@ class NucleiManager(private val context: Context) {
         return builder
     }
 
+    @Volatile
+    private var insecureFlagSupported: Boolean? = null
+
+    /**
+     * Sebagian build Nuclei (mis. v3.11.1) tidak lagi mengenal flag -insecure
+     * karena verifikasi TLS target memang tidak dilakukan secara default.
+     * Deteksi sekali agar perintah tetap jalan dan flag tidak membuat exit 2.
+     */
+    suspend fun supportsInsecureFlag(): Boolean = withContext(Dispatchers.IO) {
+        insecureFlagSupported?.let { return@withContext it }
+        val binary = resolveBinary() ?: return@withContext false
+        val result = runShortCommand(listOf(binary.absolutePath, "-h"), 5)
+        val supported = result.output.contains("-insecure")
+        insecureFlagSupported = supported
+        supported
+    }
+
     private fun runShortCommand(args: List<String>, timeoutSeconds: Long): ShortResult {
         return try {
             val process = processBuilder(args).redirectErrorStream(true).start()

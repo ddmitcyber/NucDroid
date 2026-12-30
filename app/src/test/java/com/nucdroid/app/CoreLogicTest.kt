@@ -901,6 +901,81 @@ class CoreLogicTest {
         assertEquals("30", tokens[tokens.indexOf("-rl") + 1])
     }
 
+    @Test
+    fun dastCrawlerCountsFailedMainPageAsVisitedAndLogsCertificateIssue() {
+        val logs = mutableListOf<String>()
+        val fetcher = object : DastHttpFetcher {
+            override fun fetch(url: String): DastHttpResponse =
+                DastHttpResponse(0, "", null, error = "Connection refused", certIssue = "Unacceptable certificate: CN=Test CA")
+        }
+        val result = DastCrawler.discover("https://demo.testfire.net", fetcher) { logs.add(it) }
+        assertEquals(1, result.visitedPages)
+        assertTrue(result.usedFallback)
+        assertTrue(logs.any { it == "[DAST-CRAWL] GET https://demo.testfire.net -> GAGAL: Connection refused" })
+        assertTrue(logs.any { it == "[DAST-CRAWL] Sertifikat target bermasalah/tidak terpercaya, tetap dilanjutkan mode scanner." })
+        assertTrue(logs.any { it.startsWith("[DAST-CRAWL] Total halaman dikunjungi: 1") })
+    }
+
+    @Test
+    fun dastCrawlerKeepsGuessesOnNetworkErrorAndLogsSeparatelyFrom404() {
+        val logs = mutableListOf<String>()
+        val fetcher = object : DastHttpFetcher {
+            override fun fetch(url: String): DastHttpResponse? {
+                if (url == "https://example.com/") return DastHttpResponse(200, "<html><body>Halo</body></html>", null)
+                if (url == "https://example.com/search?q=test") return DastHttpResponse(404, "", null)
+                return DastHttpResponse(0, "", null, error = "timeout")
+            }
+        }
+        val result = DastCrawler.discover("https://example.com/", fetcher) { logs.add(it) }
+        assertTrue(result.usedFallback)
+        assertTrue(result.urls.none { it.contains("/search?q=test") })
+        assertTrue(result.urls.contains("https://example.com/search.jsp?query=test"))
+        assertTrue(logs.any { it == "[DAST] Tebakan /search?q=test -> 404, dibuang" })
+        assertTrue(logs.any { it.contains("Tebakan /search.jsp?query=test -> error jaringan (timeout), bukan 404, tidak dibuang") })
+        assertTrue(logs.none { it.contains("search.jsp?query=test -> 404") })
+    }
+
+    @Test
+    fun validatorCanStripUnsupportedInsecureFlag() {
+        val command = "nuclei -u https://demo.testfire.net -dast -insecure -t /tmp/t -jsonl -nc -duc -ni"
+        val stripped = CommandValidator.removeFlag(command, "-insecure")
+        assertFalse(stripped.contains("-insecure"))
+        assertTrue(stripped.contains("-dast"))
+        assertTrue(stripped.contains("-u https://demo.testfire.net"))
+    }
+
+    @Test
+    fun allPresetsIncludeInsecureFlag() {
+        com.nucdroid.app.nuclei.TemplatePreset.entries.forEach { preset ->
+            assertTrue("${preset.id} tanpa -insecure", preset.flags.contains("-insecure"))
+        }
+    }
+
+    @Test
+    fun targetCheckerReportsCertificateNoteForHttp() {
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val port = server.localPort
+        val thread = thread(start = true) {
+            runCatching {
+                server.accept().use { socket ->
+                    readHeader(socket.getInputStream())
+                    val response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    socket.getOutputStream().write(response.toByteArray())
+                    socket.getOutputStream().flush()
+                }
+            }
+        }
+        try {
+            val result = com.nucdroid.app.nuclei.TargetChecker.check("http://127.0.0.1:$port/")
+            assertTrue(result.summary, result.reachable)
+            assertNotNull(result.certificateNote)
+            assertTrue(result.certificateNote!!.contains("HTTP tanpa TLS"))
+        } finally {
+            server.close()
+            thread.join(1000)
+        }
+    }
+
     private class FakeDastFetcher(
         private val pages: Map<String, DastHttpResponse>,
         private val missingStatus: Int? = null

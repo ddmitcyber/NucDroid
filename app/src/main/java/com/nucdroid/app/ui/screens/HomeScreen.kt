@@ -249,6 +249,14 @@ private fun TargetCheckCard(ui: HomeUiState) {
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
+                        result.certificateNote?.takeIf { it.isNotBlank() }?.let { note ->
+                            Text(
+                                text = note,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (result.certificateTrusted == false) MediumYellow else TextSecondary,
+                                lineHeight = 17.sp
+                            )
+                        }
                     } else {
                         Text(
                             text = "Error: ${result.errorType ?: "ERROR"}",
@@ -264,7 +272,7 @@ private fun TargetCheckCard(ui: HomeUiState) {
                     }
                 } else {
                     Text(
-                        text = "Menghubungi target dengan timeout 10 detik...",
+                        text = "Menghubungi target dengan timeout 5 detik...",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
