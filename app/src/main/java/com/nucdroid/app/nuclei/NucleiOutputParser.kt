@@ -4,6 +4,15 @@ import com.nucdroid.app.data.local.ParsedFinding
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class DastDetails(
+    val isFuzzing: Boolean = false,
+    val parameter: String = "",
+    val payload: String = "",
+    val method: String = ""
+) {
+    val hasData: Boolean get() = parameter.isNotBlank() || payload.isNotBlank()
+}
+
 object NucleiOutputParser {
 
     private val severityRegex = Regex("\\[(critical|high|medium|low|info)]", RegexOption.IGNORE_CASE)
@@ -23,6 +32,17 @@ object NucleiOutputParser {
         "templates loaded for current scan:\\s*(\\d+)",
         RegexOption.IGNORE_CASE
     )
+    private val httpConnectionsRegex = Regex(
+        "http connections:\\s*(\\d+)",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Jumlah koneksi HTTP dari log akhir Nuclei, mis.
+     * "[INF] HTTP connections: 112 total, 14 new, 98 reused (87.5%)".
+     */
+    fun parseHttpConnections(line: String): Int? =
+        httpConnectionsRegex.find(line)?.groupValues?.get(1)?.toIntOrNull()
 
     /**
      * Jumlah template yang benar-benar dieksekusi Nuclei, diambil dari baris
@@ -162,6 +182,75 @@ object NucleiOutputParser {
             timestamp = obj.optString("timestamp"),
             rawJson = trimmed
         )
+    }
+
+    /**
+     * Detail khusus temuan DAST/fuzzing dari JSON Nuclei:
+     * fuzzing-parameter / fuzzing_parameter, fuzzing-method, dan payload dari
+     * fuzzing-payload, extracted-results/extracted, atau nilai parameter di
+     * matched-at bila payload tidak tersedia sebagai field terpisah.
+     */
+    fun parseDastDetails(rawJson: String): DastDetails {
+        val obj = parseJsonObject(rawJson) ?: return DastDetails()
+        val parameter = firstNonBlank(obj, "fuzzing-parameter", "fuzzing_parameter", "parameter", "param")
+        val method = firstNonBlank(obj, "fuzzing-method", "fuzzing_method", "method")
+        var payload = firstNonBlank(obj, "fuzzing-payload", "fuzzing_payload", "payload")
+        if (payload.isBlank()) {
+            payload = extractPayloadFromJson(obj)
+        }
+        if (payload.isBlank() && parameter.isNotBlank()) {
+            payload = queryValueOf(
+                obj.optString("matched-at").ifBlank { obj.optString("matched") },
+                parameter
+            )
+        }
+        val isFuzzing = obj.optBoolean("is_fuzzing_result", false) ||
+            obj.has("fuzzing-parameter") || obj.has("fuzzing_parameter") ||
+            obj.has("fuzzing-method") || obj.has("fuzzing_method") ||
+            obj.has("fuzzing-payload") || obj.has("fuzzing_payload")
+        return DastDetails(
+            isFuzzing = isFuzzing,
+            parameter = parameter,
+            payload = payload,
+            method = method
+        )
+    }
+
+    private fun firstNonBlank(obj: JSONObject, vararg keys: String): String {
+        keys.forEach { key ->
+            val value = obj.optString(key).trim()
+            if (value.isNotBlank() && !value.equals("null", ignoreCase = true)) return value
+        }
+        return ""
+    }
+
+    private fun extractPayloadFromJson(obj: JSONObject): String {
+        val results = mutableListOf<String>()
+        val array = obj.optJSONArray("extracted-results")
+        if (array != null) {
+            for (i in 0 until array.length()) {
+                val item = array.optString(i).trim()
+                if (item.isNotBlank()) results.add(item)
+            }
+        }
+        if (results.isEmpty()) {
+            val single = obj.optString("extracted").trim()
+            if (single.isNotBlank()) results.add(single)
+        }
+        return results
+            .filterNot { it.startsWith("matcher:", ignoreCase = true) }
+            .joinToString("\n")
+    }
+
+    private fun queryValueOf(url: String, parameter: String): String {
+        if (url.isBlank()) return ""
+        val query = url.substringAfter('?', "")
+        if (query.isBlank()) return ""
+        return query.split('&')
+            .map { it.substringBefore('=') to it.substringAfter('=', "") }
+            .firstOrNull { (name, _) -> name.equals(parameter, ignoreCase = true) }
+            ?.second
+            .orEmpty()
     }
 
     fun severityOf(line: String): String? {

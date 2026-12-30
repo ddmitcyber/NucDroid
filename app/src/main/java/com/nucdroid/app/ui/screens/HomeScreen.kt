@@ -39,6 +39,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -56,8 +58,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.nucdroid.app.nuclei.DastCrawler
 import com.nucdroid.app.nuclei.ScanPhase
 import com.nucdroid.app.nuclei.ScanState
+import com.nucdroid.app.nuclei.TemplatePreset
 import com.nucdroid.app.nuclei.UpdateProgress
 import com.nucdroid.app.ui.components.CommandActionRow
 import com.nucdroid.app.ui.components.EmptyState
@@ -809,6 +813,43 @@ private fun ManualSection(
         }
     }
 
+    if (ui.manualPreset == TemplatePreset.DAST) {
+        Spacer(Modifier.height(8.dp))
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = NeonTeal.copy(alpha = 0.08f),
+            border = BorderStroke(1.dp, NeonTeal.copy(alpha = 0.35f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Cari parameter otomatis",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Crawler mencari URL berparameter sebelum DAST. Matikan untuk memakai target apa adanya (-u).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                        lineHeight = 15.sp
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = ui.dastAutoCrawl,
+                    onCheckedChange = viewModel::onDastAutoCrawlChange,
+                    colors = neonSwitchColors()
+                )
+            }
+        }
+    }
+
     Spacer(Modifier.height(10.dp))
     SectionLabel("Flag Nuclei")
     OutlinedTextField(
@@ -1025,6 +1066,16 @@ private fun ConfirmScanDialog(
 }
 
 @Composable
+private fun neonSwitchColors() = SwitchDefaults.colors(
+    checkedThumbColor = NeonGreen,
+    checkedTrackColor = NeonGreen.copy(alpha = 0.35f),
+    checkedBorderColor = NeonGreen,
+    uncheckedThumbColor = TextMuted,
+    uncheckedTrackColor = BorderGreen.copy(alpha = 0.35f),
+    uncheckedBorderColor = BorderGreen
+)
+
+@Composable
 private fun ScanSummaryCard(
     scan: ScanState,
     onOpenResults: () -> Unit
@@ -1047,6 +1098,8 @@ private fun ScanSummaryCard(
         isTest && scan.testSucceeded == true -> "TES BERHASIL"
         isTest && scan.testSucceeded == false -> "TES GAGAL"
         scan.phase == ScanPhase.COMPLETED && portTimeout -> "Target Tidak Menjawab"
+        scan.phase == ScanPhase.COMPLETED && warning == DastCrawler.FUZZING_NOT_RUNNING_MESSAGE ->
+            "Fuzzing Tidak Berjalan"
         scan.phase == ScanPhase.COMPLETED && warning != null -> "0 Temuan, Ada Error Request"
         zeroFindings -> "0 Temuan — Bukan Berarti Aman"
         scan.phase == ScanPhase.COMPLETED -> "Pemindaian Selesai"
@@ -1087,6 +1140,13 @@ private fun ScanSummaryCard(
                 if (scan.executedTemplates != null) {
                     Text(
                         text = "Template dieksekusi: ${scan.executedTemplates}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+                if (scan.httpConnections != null) {
+                    Text(
+                        text = "HTTP connections: ${scan.httpConnections}",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )

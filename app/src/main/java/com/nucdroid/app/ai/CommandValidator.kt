@@ -251,6 +251,32 @@ object CommandValidator {
         return rebuildWithTemplate(tokens, templatesPath)
     }
 
+    /** Mengganti target -u/-target dengan daftar URL -l (dipakai crawler DAST). */
+    fun replaceTargetWithList(command: String, listPath: String): String {
+        if (listPath.isBlank()) return command
+        val tokens = runCatching { tokenize(command) }.getOrNull() ?: return command
+        if (tokens.isEmpty() || tokens.first() != "nuclei") return command
+        val output = mutableListOf<String>()
+        var index = 0
+        while (index < tokens.size) {
+            val token = tokens[index]
+            val lower = token.lowercase()
+            when {
+                (lower == "-u" || lower == "-target") && index + 1 < tokens.size -> index += 2
+                lower == "-l" || lower == "-list" -> {
+                    index += if (index + 1 < tokens.size && !tokens[index + 1].startsWith("-")) 2 else 1
+                }
+                else -> {
+                    output.add(token)
+                    index += 1
+                }
+            }
+        }
+        output.add("-l")
+        output.add(listPath)
+        return output.joinToString(" ") { quoteArg(it) }
+    }
+
     /** Versi list untuk ProcessBuilder, dipakai NucleiRunner sebagai pengaman terakhir. */
     fun ensureTemplatePathArgs(tokens: List<String>, templatesPath: String): List<String> {
         if (templatesPath.isBlank()) return tokens

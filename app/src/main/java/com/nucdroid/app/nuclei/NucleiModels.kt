@@ -73,5 +73,6 @@ data class ScanState(
     val finishedAt: Long? = null,
     val exitCode: Int? = null,
     val nucleiDurationMs: Long? = null,
-    val executedTemplates: Int? = null
+    val executedTemplates: Int? = null,
+    val httpConnections: Int? = null
 )

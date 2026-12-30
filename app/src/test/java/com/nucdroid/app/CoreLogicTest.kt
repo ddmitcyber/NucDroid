@@ -4,6 +4,9 @@ import com.nucdroid.app.ai.CommandValidator
 import com.nucdroid.app.ai.NucleiKnowledge
 import com.nucdroid.app.ai.PromptCommandParser
 import com.nucdroid.app.data.NucleiSettings
+import com.nucdroid.app.nuclei.DastCrawler
+import com.nucdroid.app.nuclei.DastHttpFetcher
+import com.nucdroid.app.nuclei.DastHttpResponse
 import com.nucdroid.app.nuclei.LocalDnsProxy
 import com.nucdroid.app.nuclei.NucleiOutputParser
 import org.junit.Assert.assertEquals
@@ -706,6 +709,127 @@ class CoreLogicTest {
         val repaired = NucleiOutputParser.parseJsonObject(truncated)
         assertNotNull(repaired)
         assertEquals("xss", repaired!!.optString("template-id"))
+    }
+
+    @Test
+    fun dastCrawlerFindsFormAndLinksFiltersDangerousAndCountsPostForms() {
+        val mainHtml = """
+            <html><body>
+            <form method="get" action="/search.jsp">
+              <input type="text" name="query" />
+              <input type="hidden" name="lang" value="en" />
+              <input type="submit" name="go" />
+            </form>
+            <a href="/index.jsp?content=personal.htm">a</a>
+            <a href="/index.jsp?content=other.htm">b</a>
+            <a href="/logout.jsp?x=1">c</a>
+            <a href="/delete?id=1">d</a>
+            <a href="https://evil.example/x?q=1">e</a>
+            <a href="/about.jsp">f</a>
+            <form method="post" action="/login.jsp">
+              <input name="user" /><input name="pass" type="password" />
+            </form>
+            </body></html>
+        """.trimIndent()
+        val aboutHtml = """<html><body><form method="get" action="/feedback.jsp"><input name="id" /></form></body></html>"""
+        val fetcher = FakeDastFetcher(
+            mapOf(
+                "https://demo.testfire.net/" to DastHttpResponse(200, mainHtml, null),
+                "https://demo.testfire.net/about.jsp" to DastHttpResponse(200, aboutHtml, null)
+            )
+        )
+        val result = DastCrawler.discover("https://demo.testfire.net/", fetcher)
+        assertFalse(result.usedFallback)
+        assertTrue(result.urls.contains("https://demo.testfire.net/search.jsp?query=test&lang=en"))
+        assertTrue(result.urls.contains("https://demo.testfire.net/feedback.jsp?id=test"))
+        assertEquals(1, result.urls.count { it.contains("index.jsp?content=") })
+        assertTrue(result.urls.none { it.contains("logout") || it.contains("delete") })
+        assertTrue(result.urls.none { it.contains("evil.example") })
+        assertEquals(1, result.skippedPostForms)
+        assertEquals(2, result.requestsMade)
+    }
+
+    @Test
+    fun dastCrawlerFallsBackToGuessesWhenNoParametersFound() {
+        val fetcher = FakeDastFetcher(
+            mapOf("https://example.com/" to DastHttpResponse(200, "<html><body>Halo</body></html>", null))
+        )
+        val result = DastCrawler.discover("https://example.com/", fetcher)
+        assertTrue(result.usedFallback)
+        assertEquals(DastCrawler.GUESS_PATHS.size, result.urls.size)
+        assertEquals("https://example.com/search?q=test", result.urls.first())
+        assertEquals(1, result.requestsMade)
+    }
+
+    @Test
+    fun dastCrawlerSkipsWhenTargetAlreadyHasQuery() {
+        val fetcher = FakeDastFetcher(emptyMap())
+        val target = "https://demo.testfire.net/search.jsp?query=test"
+        val result = DastCrawler.discover(target, fetcher)
+        assertTrue(result.crawlerSkipped)
+        assertTrue(result.alreadyParameterized)
+        assertEquals(listOf(target), result.urls)
+        assertTrue(fetcher.requested.isEmpty())
+    }
+
+    @Test
+    fun dastCrawlerNeverExceedsSixRequests() {
+        val links = (1..10).joinToString("") { "<a href=\"/page$it.jsp\">p</a>" }
+        val pages = mutableMapOf<String, DastHttpResponse>()
+        pages["https://example.com/"] = DastHttpResponse(200, "<html>$links</html>", null)
+        (1..10).forEach { i ->
+            pages["https://example.com/page$i.jsp"] = DastHttpResponse(200, "<html>ok</html>", null)
+        }
+        val fetcher = FakeDastFetcher(pages)
+        val result = DastCrawler.discover("https://example.com/", fetcher)
+        assertEquals(6, result.requestsMade)
+        assertTrue(fetcher.requested.size <= 6)
+        assertTrue(result.usedFallback)
+    }
+
+    @Test
+    fun parserReadsHttpConnectionsAndDastDetails() {
+        assertEquals(
+            112,
+            NucleiOutputParser.parseHttpConnections(
+                "[INF] HTTP connections: 112 total, 14 new, 98 reused (87.5%)"
+            )
+        )
+        val raw = """{"template-id":"reflected-xss","matched-at":"https://demo.testfire.net/search.jsp?query=test'%22%3E%3C88045%3E","fuzzing_method":"GET","fuzzing_parameter":"query","is_fuzzing_result":true}"""
+        val details = NucleiOutputParser.parseDastDetails(raw)
+        assertTrue(details.isFuzzing)
+        assertEquals("query", details.parameter)
+        assertEquals("GET", details.method)
+        assertEquals("test'%22%3E%3C88045%3E", details.payload)
+
+        val withExtracted = """{"extracted-results":["<script>alert(1)</script>"],"fuzzing-parameter":"q","matched-at":"http://x/?q=1"}"""
+        val extractedDetails = NucleiOutputParser.parseDastDetails(withExtracted)
+        assertEquals("q", extractedDetails.parameter)
+        assertEquals("<script>alert(1)</script>", extractedDetails.payload)
+    }
+
+    @Test
+    fun validatorReplacesTargetWithListForDast() {
+        val command = "nuclei -u https://demo.testfire.net -dast -t /tmp/t -severity low,medium,high,critical -jsonl -nc -duc -ni -timeout 10 -retries 0 -rl 30 -c 10 -no-stdin"
+        val replaced = CommandValidator.replaceTargetWithList(command, "/cache/dast-targets.txt")
+        val tokens = CommandValidator.tokenize(replaced)
+        assertFalse(tokens.contains("-u"))
+        assertTrue(tokens.contains("-l"))
+        assertTrue(tokens.contains("/cache/dast-targets.txt"))
+        assertTrue(tokens.contains("-dast"))
+        assertTrue(tokens.contains("-t"))
+        assertTrue(tokens.contains("-rl"))
+        assertEquals("30", tokens[tokens.indexOf("-rl") + 1])
+    }
+
+    private class FakeDastFetcher(
+        private val pages: Map<String, DastHttpResponse>
+    ) : DastHttpFetcher {
+        val requested = mutableListOf<String>()
+        override fun fetch(url: String): DastHttpResponse? {
+            requested.add(url)
+            return pages[url]
+        }
     }
 
     private fun readHeader(input: InputStream): String {

@@ -2,7 +2,9 @@ package com.nucdroid.app.ui.screens
 
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -58,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nucdroid.app.data.ExportUtils
 import com.nucdroid.app.data.local.FindingEntity
+import com.nucdroid.app.nuclei.NucleiOutputParser
 import com.nucdroid.app.ui.components.EmptyState
 import com.nucdroid.app.ui.components.NeonButton
 import com.nucdroid.app.ui.components.NeonCard
@@ -336,6 +339,9 @@ private fun FindingGroupCard(
     onToggle: () -> Unit,
     onFindingClick: (FindingEntity) -> Unit
 ) {
+    val firstDetails = remember(group.findings.firstOrNull()?.rawJson) {
+        NucleiOutputParser.parseDastDetails(group.findings.firstOrNull()?.rawJson.orEmpty())
+    }
     NeonCard(modifier = Modifier.clickable(onClick = onToggle)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             SeverityBadge(group.severity)
@@ -376,6 +382,26 @@ private fun FindingGroupCard(
             overflow = TextOverflow.Ellipsis
         )
 
+        if (!expanded && firstDetails.hasData) {
+            Spacer(Modifier.height(4.dp))
+            if (firstDetails.parameter.isNotBlank()) {
+                Text(
+                    text = "Parameter: ${firstDetails.parameter}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+            }
+            if (firstDetails.payload.isNotBlank()) {
+                Text(
+                    text = "Payload:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                    fontWeight = FontWeight.Bold
+                )
+                CopyablePayload(firstDetails.payload)
+            }
+        }
+
         if (!expanded) {
             if (group.matchers.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
@@ -406,6 +432,43 @@ private fun FindingGroupCard(
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp
                     )
+                    val details = remember(finding.rawJson) {
+                        NucleiOutputParser.parseDastDetails(finding.rawJson)
+                    }
+                    if (details.isFuzzing) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "MATCHED AT",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NeonGreen,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = finding.matchedAt,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = TextSecondary,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp
+                            )
+                        )
+                        if (details.parameter.isNotBlank()) {
+                            Text(
+                                text = "Parameter: ${details.parameter}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                        if (details.payload.isNotBlank()) {
+                            Text(
+                                text = "PAYLOAD (tekan lama untuk menyalin)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeonGreen,
+                                fontWeight = FontWeight.Bold
+                            )
+                            CopyablePayload(details.payload)
+                        }
+                    }
                     val extracted = finding.extracted
                         .lineSequence()
                         .map { it.trim() }
@@ -506,6 +569,9 @@ private fun FindingDetailDialog(
                 HorizontalDivider(color = BorderGreen)
                 Spacer(Modifier.height(10.dp))
 
+                val details = remember(finding.rawJson) {
+                    NucleiOutputParser.parseDastDetails(finding.rawJson)
+                }
                 Column(
                     modifier = Modifier
                         .weight(1f, fill = false)
@@ -514,6 +580,12 @@ private fun FindingDetailDialog(
                     SelectionContainer {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             DetailField("Matched At", finding.matchedAt)
+                            if (details.parameter.isNotBlank()) {
+                                DetailField("Parameter Disuntik", details.parameter)
+                            }
+                            if (details.method.isNotBlank()) {
+                                DetailField("Metode", details.method)
+                            }
                             if (finding.extracted.isNotBlank()) {
                                 DetailField("Extracted", finding.extracted)
                             }
@@ -523,6 +595,22 @@ private fun FindingDetailDialog(
                             if (finding.reference.isNotBlank()) {
                                 DetailField("Referensi", finding.reference)
                             }
+                        }
+                    }
+                    if (details.payload.isNotBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "PAYLOAD (tekan lama untuk menyalin)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NeonGreen,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        CopyablePayload(details.payload)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    SelectionContainer {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (finding.curl.isNotBlank()) {
                                 DetailField("Curl Command", finding.curl, monospace = true)
                             }
@@ -556,6 +644,32 @@ private fun FindingDetailDialog(
             }
         }
     }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CopyablePayload(text: String) {
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    Text(
+        text = text,
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = {},
+                onLongClick = {
+                    clipboard.setText(AnnotatedString(text))
+                    Toast.makeText(context, "Payload disalin.", Toast.LENGTH_SHORT).show()
+                }
+            )
+            .padding(vertical = 2.dp),
+        style = MaterialTheme.typography.bodySmall.copy(
+            color = TextSecondary,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.sp,
+            lineHeight = 16.sp
+        )
+    )
 }
 
 @Composable

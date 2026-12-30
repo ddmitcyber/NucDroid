@@ -125,7 +125,8 @@ object ScanStateHolder {
             upper.startsWith("[WARN]") || upper.startsWith("[WRN]") ||
             upper.startsWith("[ERROR]") || upper.startsWith("[ERR]") ||
             upper.startsWith("[STDERR]") || upper.startsWith("[FTL]") ||
-            upper.startsWith("[SELESAI]") || upper.startsWith("[STOP]")
+            upper.startsWith("[SELESAI]") || upper.startsWith("[STOP]") ||
+            upper.startsWith("[DAST]")
         ) return true
         val lower = trimmed.lowercase()
         return lower.contains("templates loaded") ||
@@ -208,7 +209,8 @@ object ScanStateHolder {
         hasRequestErrors: Boolean = false,
         requestErrorCount: Int = 0,
         nucleiDurationMs: Long? = null,
-        executedTemplates: Int? = null
+        executedTemplates: Int? = null,
+        httpConnections: Int? = null
     ) {
         synchronized(lock) {
             flushLocked()
@@ -228,6 +230,7 @@ object ScanStateHolder {
                 requestErrorCount = requestErrorCount,
                 nucleiDurationMs = nucleiDurationMs ?: old.nucleiDurationMs,
                 executedTemplates = executedTemplates ?: old.executedTemplates,
+                httpConnections = httpConnections ?: old.httpConnections,
                 finishedAt = System.currentTimeMillis()
             )
         }

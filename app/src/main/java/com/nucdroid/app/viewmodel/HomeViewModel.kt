@@ -32,7 +32,8 @@ data class PendingScan(
     val presetNote: String? = null,
     val presetEstimate: String? = null,
     val targetWarning: String? = null,
-    val targetCheckSummary: String? = null
+    val targetCheckSummary: String? = null,
+    val dastAutoCrawl: Boolean = true
 )
 
 data class HomeUiState(
@@ -55,7 +56,8 @@ data class HomeUiState(
     val presetEstimate: String? = null,
     val presetWarningLevel: TemplatePreset.WarningLevel = TemplatePreset.WarningLevel.NONE,
     val checkingTarget: Boolean = false,
-    val targetCheck: TargetCheckResult? = null
+    val targetCheck: TargetCheckResult? = null,
+    val dastAutoCrawl: Boolean = true
 )
 
 class HomeViewModel(private val container: AppContainer) : ViewModel() {
@@ -320,7 +322,8 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
             explanation = "Perintah disusun dari target dan flag manual.",
             presetId = current.manualPreset?.id,
             presetNote = current.presetNote,
-            presetEstimate = current.presetEstimate
+            presetEstimate = current.presetEstimate,
+            dastAutoCrawl = current.dastAutoCrawl
         )
     }
 
@@ -332,7 +335,8 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
         explanation: String,
         presetId: String?,
         presetNote: String?,
-        presetEstimate: String? = null
+        presetEstimate: String? = null,
+        dastAutoCrawl: Boolean = true
     ) {
         viewModelScope.launch {
             _ui.update {
@@ -364,7 +368,8 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
                         presetNote = presetNote,
                         presetEstimate = presetEstimate,
                         targetWarning = warning,
-                        targetCheckSummary = result.summary
+                        targetCheckSummary = result.summary,
+                        dastAutoCrawl = dastAutoCrawl
                     )
                 )
             }
@@ -415,7 +420,8 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
             container.appContext,
             pending.command,
             pending.prompt,
-            pending.presetId
+            pending.presetId,
+            pending.dastAutoCrawl
         )
         _ui.update {
             it.copy(
@@ -460,7 +466,14 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
 
     fun applyDefaultLoginPreset() = applyPreset(TemplatePreset.DEFAULT_LOGIN)
 
-    fun applyDastPreset() = applyPreset(TemplatePreset.DAST)
+    fun applyDastPreset() {
+        _ui.update { it.copy(dastAutoCrawl = true) }
+        applyPreset(TemplatePreset.DAST)
+    }
+
+    fun onDastAutoCrawlChange(value: Boolean) {
+        _ui.update { it.copy(dastAutoCrawl = value) }
+    }
 
     fun runConnectionTest() {
         if (scanState.value.running) return

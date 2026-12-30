@@ -16,10 +16,12 @@ import com.nucdroid.app.NucDroidApp
 import com.nucdroid.app.R
 import com.nucdroid.app.ai.CommandValidator
 import com.nucdroid.app.data.local.ParsedFinding
+import com.nucdroid.app.nuclei.DastCrawler
 import com.nucdroid.app.nuclei.LocalDnsProxy
 import com.nucdroid.app.nuclei.NucleiOutputParser
 import com.nucdroid.app.nuclei.NucleiPaths
 import com.nucdroid.app.nuclei.NucleiTestCommand
+import com.nucdroid.app.nuclei.OkHttpDastFetcher
 import com.nucdroid.app.nuclei.RequestErrorDetector
 import com.nucdroid.app.nuclei.ScanPhase
 import com.nucdroid.app.nuclei.ScanStateHolder
@@ -35,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -84,11 +87,12 @@ class ScanService : Service() {
                     val prompt = intent.getStringExtra(EXTRA_PROMPT).orEmpty()
                     val mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_SCAN
                     val presetId = intent.getStringExtra(EXTRA_PRESET)
+                    val dastAutoCrawl = intent.getBooleanExtra(EXTRA_DAST_CRAWL, true)
                     startForegroundNotification(
                         if (mode == MODE_TEST) "Menjalankan Tes Koneksi..." else "Memulai pemindaian..."
                     )
                     scanJob = serviceScope.launch {
-                        if (mode == MODE_TEST) executeTest() else executeScan(command, prompt, presetId)
+                        if (mode == MODE_TEST) executeTest() else executeScan(command, prompt, presetId, dastAutoCrawl)
                     }
                 }
             }
@@ -106,7 +110,12 @@ class ScanService : Service() {
         super.onDestroy()
     }
 
-    private suspend fun executeScan(command: String, prompt: String, presetId: String? = null) {
+    private suspend fun executeScan(
+        command: String,
+        prompt: String,
+        presetId: String? = null,
+        dastAutoCrawl: Boolean = true
+    ) {
         val startedAt = System.currentTimeMillis()
         fun elapsed(): Long = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
         fun logWaktu(stage: String) {
@@ -127,6 +136,7 @@ class ScanService : Service() {
             finishNotification("Gagal: ${message.take(80)}")
         }
         var dnsProxy: LocalDnsProxy? = null
+        var dastListFile: File? = null
         try {
             ScanStateHolder.start(command, prompt, isTest = false, presetId = presetId)
             logWaktu("Tombol scan ditekan")
@@ -151,6 +161,7 @@ class ScanService : Service() {
             withContext(Dispatchers.IO) { NucleiPaths.migrateLegacy(this@ScanService) }
 
             val normalized = CommandValidator.normalize(command)
+            val effectiveTarget = CommandValidator.extractTarget(normalized)
             var preferredPaths: List<String>
             var executionCommand: String
             if (preset != null) {
@@ -333,6 +344,78 @@ class ScanService : Service() {
                 }
             }
 
+            // Crawler DAST: cari URL berparameter sebelum Nuclei dijalankan.
+            if (preset == TemplatePreset.DAST) {
+                if (!dastAutoCrawl) {
+                    ScanStateHolder.appendLine(
+                        "[DAST] Cari parameter otomatis NONAKTIF, memakai target apa adanya (-u).",
+                        "info"
+                    )
+                } else {
+                    updateNotification("Mencari URL berparameter...", ongoing = true)
+                    val discovery = withContext(Dispatchers.IO) {
+                        DastCrawler.discover(
+                            effectiveTarget,
+                            localProxyUrl?.let { OkHttpDastFetcher(it) }
+                        )
+                    }
+                    if (discovery.alreadyParameterized) {
+                        ScanStateHolder.appendLine(
+                            "[DAST] Target sudah berparameter, crawler dilewati.",
+                            "info"
+                        )
+                    } else {
+                        ScanStateHolder.appendLine(
+                            "[DAST] Crawler memeriksa ${discovery.requestsMade} request.",
+                            "info"
+                        )
+                        ScanStateHolder.appendLine(
+                            "[DAST] Form POST dilewati: ${discovery.skippedPostForms} (hanya URL GET yang dikirim ke Nuclei).",
+                            "info"
+                        )
+                        if (discovery.usedFallback) {
+                            ScanStateHolder.appendLine(
+                                "[DAST] Crawler tidak menemukan parameter, memakai daftar tebakan umum.",
+                                "info"
+                            )
+                        }
+                    }
+                    ScanStateHolder.appendLine(
+                        "[DAST] URL berparameter ditemukan: ${discovery.urls.size}",
+                        "info"
+                    )
+                    discovery.urls.forEachIndexed { index, url ->
+                        ScanStateHolder.appendLine("[DAST] ${index + 1}. $url", "info")
+                    }
+                    if (discovery.urls.isNotEmpty()) {
+                        val listFile = withContext(Dispatchers.IO) {
+                            runCatching {
+                                File(cacheDir, "dast-targets-${System.currentTimeMillis()}.txt").apply {
+                                    writeText(discovery.urls.joinToString("\n"))
+                                }
+                            }.getOrNull()
+                        }
+                        if (listFile != null) {
+                            dastListFile = listFile
+                            executionCommand = CommandValidator.replaceTargetWithList(
+                                executionCommand,
+                                listFile.absolutePath
+                            )
+                            ScanStateHolder.appendLine(
+                                "[DAST] Daftar target ditulis ke ${listFile.absolutePath}",
+                                "info"
+                            )
+                        } else {
+                            ScanStateHolder.appendLine(
+                                "[WARN] Gagal menulis daftar target DAST; memakai target tunggal.",
+                                "info"
+                            )
+                        }
+                    }
+                    logWaktu("Crawler DAST selesai")
+                }
+            }
+
             // Pertahankan path template sempit yang sudah ditentukan di atas.
             executionCommand = CommandValidator.ensureTemplatePaths(executionCommand, preferredPaths)
             if (localProxyUrl != null) {
@@ -341,7 +424,7 @@ class ScanService : Service() {
             // Pastikan -jsonl, -nc, -duc, -ni ada dan -stats tidak ikut.
             executionCommand = CommandValidator.ensureRequiredFlags(executionCommand)
             ScanStateHolder.setCommand(executionCommand)
-            ScanStateHolder.appendLine("[INFO] Target final: ${CommandValidator.extractTarget(executionCommand)}", "info")
+            ScanStateHolder.appendLine("[INFO] Target final: $effectiveTarget", "info")
             ScanStateHolder.appendLine("[INFO] Perintah Nuclei lengkap: $executionCommand", "info")
             ScanStateHolder.appendLine(
                 "[INFO] Argumen: ${CommandValidator.tokenize(executionCommand).drop(1).joinToString(" ")}",
@@ -368,6 +451,7 @@ class ScanService : Service() {
             val requestLogCounter = AtomicInteger(0)
             val scanCompletedLogged = AtomicBoolean(false)
             val executedTemplates = AtomicInteger(0)
+            val httpConnections = AtomicInteger(0)
             var lastNotifiedCount = 0
 
             val outcome = withContext(Dispatchers.IO) {
@@ -413,6 +497,7 @@ class ScanService : Service() {
                             stdoutStats = stdoutStats,
                             requestLogCounter = requestLogCounter,
                             executedTemplates = executedTemplates,
+                            httpConnections = httpConnections,
                             onFirstJson = {
                                 if (firstJsonLogged.compareAndSet(false, true)) {
                                     logWaktu("Baris JSON pertama diterima")
@@ -468,14 +553,20 @@ class ScanService : Service() {
             val firstError = firstRequestError.get().orEmpty()
             val portTimeout = RequestErrorDetector.isPortTimeout(firstError) ||
                 (sawIoTimeout.get() && sawPortClosed.get())
-            val warning = if (!stopped && !failedByExit && findings.isEmpty() && requestErrorCount > 0) {
-                if (portTimeout) {
-                    RequestErrorDetector.PORT_TIMEOUT_MESSAGE
-                } else {
-                    "0 temuan, ada $requestErrorCount error request. Cek terminal / coba Tes Koneksi."
+            val httpConnectionCount = httpConnections.get()
+            val dastFuzzingIdle = preset == TemplatePreset.DAST &&
+                !stopped && !failedByExit && findings.isEmpty() &&
+                httpConnectionCount < 20
+            val warning = when {
+                dastFuzzingIdle -> DastCrawler.FUZZING_NOT_RUNNING_MESSAGE
+                !stopped && !failedByExit && findings.isEmpty() && requestErrorCount > 0 -> {
+                    if (portTimeout) {
+                        RequestErrorDetector.PORT_TIMEOUT_MESSAGE
+                    } else {
+                        "0 temuan, ada $requestErrorCount error request. Cek terminal / coba Tes Koneksi."
+                    }
                 }
-            } else {
-                null
+                else -> null
             }
             val dbStatus = when {
                 stopped -> "CANCELLED"
@@ -483,7 +574,7 @@ class ScanService : Service() {
                 warning != null -> "WARNING"
                 else -> "COMPLETED"
             }
-            val target = CommandValidator.extractTarget(executionCommand)
+            val target = effectiveTarget
 
             val saveResult = withContext(Dispatchers.IO) {
                 runCatching {
@@ -530,6 +621,9 @@ class ScanService : Service() {
                 }
             }
 
+            if (httpConnectionCount > 0 || preset == TemplatePreset.DAST) {
+                ScanStateHolder.appendLine("[INFO] HTTP connections: $httpConnectionCount", "info")
+            }
             nucleiDurationMs.get().takeIf { it > 0L }?.let { duration ->
                 ScanStateHolder.appendLine(
                     "[INFO] Durasi Nuclei: ${formatDurationPrecise(duration)}",
@@ -553,12 +647,14 @@ class ScanService : Service() {
                 hasRequestErrors = requestErrorCount > 0,
                 requestErrorCount = requestErrorCount,
                 nucleiDurationMs = nucleiDurationMs.get().takeIf { it > 0L },
-                executedTemplates = executedTemplates.get().takeIf { it > 0 }
+                executedTemplates = executedTemplates.get().takeIf { it > 0 },
+                httpConnections = httpConnectionCount.takeIf { it > 0 }
             )
 
             val notificationText = when {
                 stopped -> "Dibatalkan: ${findings.size} temuan"
                 failedByExit -> "Gagal: ${(error ?: "exit $effectiveExit").take(80)}"
+                warning == DastCrawler.FUZZING_NOT_RUNNING_MESSAGE -> "Selesai: 0 temuan, fuzzing sepertinya tidak berjalan"
                 warning != null -> "Selesai: 0 temuan, $requestErrorCount error request"
                 else -> "Selesai: ${findings.size} temuan ditemukan"
             }
@@ -571,6 +667,7 @@ class ScanService : Service() {
             ScanStateHolder.fail(message)
             finishNotification("Gagal: ${message.take(80)}")
         } finally {
+            dastListFile?.let { file -> runCatching { file.delete() } }
             dnsProxy?.close()
             scanJob = null
             stopSelf()
@@ -672,6 +769,7 @@ class ScanService : Service() {
             val requestLogCounter = AtomicInteger(0)
             val scanCompletedLogged = AtomicBoolean(false)
             val executedTemplates = AtomicInteger(0)
+            val httpConnections = AtomicInteger(0)
 
             val outcome = withContext(Dispatchers.IO) {
                 app.container.nucleiRunner.runTest(
@@ -716,6 +814,7 @@ class ScanService : Service() {
                             stdoutStats = stdoutStats,
                             requestLogCounter = requestLogCounter,
                             executedTemplates = executedTemplates,
+                            httpConnections = httpConnections,
                             onFirstJson = {
                                 if (firstJsonLogged.compareAndSet(false, true)) {
                                     logWaktu("Baris JSON pertama diterima")
@@ -868,6 +967,7 @@ class ScanService : Service() {
         stdoutStats: StdoutStats,
         requestLogCounter: AtomicInteger,
         executedTemplates: AtomicInteger,
+        httpConnections: AtomicInteger,
         onFirstJson: () -> Unit,
         onFinding: (ParsedFinding) -> Unit
     ) {
@@ -897,6 +997,10 @@ class ScanService : Service() {
             if (executedTemplates.compareAndSet(0, count)) {
                 ScanStateHolder.appendLine("[INFO] Template dieksekusi: $count", "info")
             }
+        }
+
+        NucleiOutputParser.parseHttpConnections(trimmed)?.let { count ->
+            httpConnections.set(count)
         }
 
         val isRequestError = RequestErrorDetector.contains(trimmed)
@@ -1080,17 +1184,25 @@ class ScanService : Service() {
         const val EXTRA_PROMPT = "extra_prompt"
         const val EXTRA_MODE = "extra_mode"
         const val EXTRA_PRESET = "extra_preset"
+        const val EXTRA_DAST_CRAWL = "extra_dast_crawl"
         const val MODE_SCAN = "scan"
         const val MODE_TEST = "test"
         const val WARNING_REQUEST_ERRORS =
             "0 temuan, tapi ada error request. Cek terminal / coba Tes Koneksi."
 
-        fun start(context: Context, command: String, prompt: String, presetId: String? = null) {
+        fun start(
+            context: Context,
+            command: String,
+            prompt: String,
+            presetId: String? = null,
+            dastAutoCrawl: Boolean = true
+        ) {
             val intent = Intent(context, ScanService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_COMMAND, command)
                 putExtra(EXTRA_PROMPT, prompt)
                 putExtra(EXTRA_MODE, MODE_SCAN)
+                putExtra(EXTRA_DAST_CRAWL, dastAutoCrawl)
                 if (!presetId.isNullOrBlank()) putExtra(EXTRA_PRESET, presetId)
             }
             startService(context, intent)

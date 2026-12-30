@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nucdroid.app.nuclei.DastCrawler
 import com.nucdroid.app.nuclei.ScanPhase
 import com.nucdroid.app.nuclei.ScanState
 import com.nucdroid.app.ui.formatDurationPrecise
@@ -164,6 +165,8 @@ private fun resultTitle(scan: ScanState): String {
         scan.isTest && scan.testSucceeded == false -> "TES GAGAL"
         scan.phase == ScanPhase.FAILED -> "PEMINDAIAN GAGAL"
         scan.phase == ScanPhase.CANCELLED -> "PEMINDAIAN DIBATALKAN"
+        scan.warning == DastCrawler.FUZZING_NOT_RUNNING_MESSAGE ->
+            "0 TEMUAN — FUZZING TIDAK BERJALAN"
         scan.warning != null -> "0 TEMUAN, ADA ERROR REQUEST"
         scan.findingCount > 0 -> "PEMINDAIAN SELESAI"
         else -> "0 TEMUAN — BUKAN BERARTI AMAN"
@@ -188,6 +191,9 @@ private fun resultSubtitle(scan: ScanState): String {
         append(base)
         if (scan.executedTemplates != null) {
             append("\nTemplate dieksekusi: ${scan.executedTemplates}")
+        }
+        if (scan.httpConnections != null) {
+            append("\nHTTP connections: ${scan.httpConnections}")
         }
         append("\nDurasi Nuclei: ${formatDurationPrecise(scan.nucleiDurationMs)}")
         append("  •  Durasi total aplikasi: ${formatDurationPrecise(appDurationMs(scan))}")
