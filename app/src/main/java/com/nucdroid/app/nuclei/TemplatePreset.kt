@@ -13,7 +13,11 @@ enum class TemplatePreset(
     val flags: String,
     val note: String? = null,
     val durationHint: String,
-    val warningLevel: WarningLevel = WarningLevel.NONE
+    val warningLevel: WarningLevel = WarningLevel.NONE,
+    /** Folder pendamping yang ikut dijalankan bila ada (mis. folder dast untuk -dast). */
+    val companionFolders: List<String> = emptyList(),
+    /** Nama folder yang dicari rekursif bila folder utama tidak ada. */
+    val fallbackFolderNames: List<String> = emptyList()
 ) {
     /**
      * Cepat: hanya file template spesifik. Target < 30 detik dan < 300 request.
@@ -34,8 +38,8 @@ enum class TemplatePreset(
             "http/misconfiguration/http-missing-security-headers.yaml",
             "http/misconfiguration/missing-cookie-samesite-strict.yaml",
             "http/exposures/configs/git-config.yaml",
-            "http/exposures/files/env-file.yaml",
-            "http/exposures/backups/backup-files.yaml"
+            "http/exposures/configs/laravel-env.yaml",
+            "http/exposures/configs/exposed-gitignore.yaml"
         ),
         flags = "-severity info,low,medium,high,critical -rl 50 -c 25 -timeout 10 -retries 0",
         note = null,
@@ -84,6 +88,24 @@ enum class TemplatePreset(
         note = "Preset Default Login memuat folder default-logins tanpa severity info.",
         durationHint = "perkiraan < 1 menit",
         warningLevel = WarningLevel.NONE
+    ),
+    /**
+     * DAST / Fuzzing: mengirim payload SQLi/XSS ke parameter URL/form.
+     * -dast di Nuclei hanya menjalankan template bertanda DAST; folder dast
+     * disertakan sebagai pendamping http/fuzzing agar template DAST benar-benar
+     * dieksekusi. Jika http/fuzzing tidak ada, folder bernama fuzzing/dast dicari.
+     */
+    DAST(
+        id = "dast",
+        label = "DAST / Fuzzing (SQLi, XSS)",
+        folders = listOf("http/fuzzing"),
+        flags = "-dast -severity low,medium,high,critical -rl 30 -c 10 -timeout 10 -retries 0",
+        note = "Mode DAST mengirim payload serangan ke parameter URL/form, lebih lambat dari preset lain, " +
+            "dan hanya untuk target yang kamu punya izin mengujinya.",
+        durationHint = "lebih lambat (rate limit 30, concurrency 10)",
+        warningLevel = WarningLevel.WARN,
+        companionFolders = listOf("dast"),
+        fallbackFolderNames = listOf("fuzzing", "dast")
     );
 
     enum class WarningLevel { NONE, WARN, YELLOW }

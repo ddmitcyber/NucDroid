@@ -34,7 +34,7 @@ object ScanStateHolder {
     private var flushScheduled = false
 
     @Synchronized
-    fun start(command: String, prompt: String, isTest: Boolean = false) {
+    fun start(command: String, prompt: String, isTest: Boolean = false, presetId: String? = null) {
         synchronized(lock) {
             pending.clear()
             lastFlushAt = 0L
@@ -45,6 +45,7 @@ object ScanStateHolder {
                 isTest = isTest,
                 command = command,
                 prompt = prompt,
+                presetId = presetId,
                 terminalLines = emptyList(),
                 lineCount = 0,
                 startedAt = System.currentTimeMillis()
@@ -120,8 +121,10 @@ object ScanStateHolder {
         if (trimmed.startsWith("{")) return true
         if (text.contains("[WAKTU]")) return true
         val upper = trimmed.uppercase()
-        if (upper.startsWith("[INFO]") || upper.startsWith("[WARN]") ||
-            upper.startsWith("[ERROR]") || upper.startsWith("[STDERR]") ||
+        if (upper.startsWith("[INFO]") || upper.startsWith("[INF]") ||
+            upper.startsWith("[WARN]") || upper.startsWith("[WRN]") ||
+            upper.startsWith("[ERROR]") || upper.startsWith("[ERR]") ||
+            upper.startsWith("[STDERR]") || upper.startsWith("[FTL]") ||
             upper.startsWith("[SELESAI]") || upper.startsWith("[STOP]")
         ) return true
         val lower = trimmed.lowercase()
@@ -204,7 +207,8 @@ object ScanStateHolder {
         testSucceeded: Boolean? = null,
         hasRequestErrors: Boolean = false,
         requestErrorCount: Int = 0,
-        nucleiDurationMs: Long? = null
+        nucleiDurationMs: Long? = null,
+        executedTemplates: Int? = null
     ) {
         synchronized(lock) {
             flushLocked()
@@ -223,6 +227,7 @@ object ScanStateHolder {
                 hasRequestErrors = hasRequestErrors,
                 requestErrorCount = requestErrorCount,
                 nucleiDurationMs = nucleiDurationMs ?: old.nucleiDurationMs,
+                executedTemplates = executedTemplates ?: old.executedTemplates,
                 finishedAt = System.currentTimeMillis()
             )
         }

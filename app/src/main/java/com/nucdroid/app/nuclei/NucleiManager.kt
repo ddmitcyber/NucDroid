@@ -169,7 +169,7 @@ class NucleiManager(private val context: Context) {
     suspend fun refreshTemplateCache(clearTechDetectPath: Boolean = false): TemplateCache =
         cacheRefreshMutex.withLock {
             withContext(Dispatchers.IO) {
-            val knownFolders = (TemplatePreset.entries.flatMap { it.folders } + CATEGORY_PATHS).distinct()
+            val knownFolders = (TemplatePreset.entries.flatMap { it.folders + it.companionFolders } + CATEGORY_PATHS).distinct()
             val counts = linkedMapOf<String, Int>()
             knownFolders.forEach { counts[it] = 0 }
             var total = 0
@@ -233,7 +233,14 @@ class NucleiManager(private val context: Context) {
                 normalized.startsWith("$root/") -> normalized.removePrefix("$root/")
                 else -> normalized.trimStart('/')
             }
-            if (rel.isBlank()) cache.totalCount else (cache.folderCounts[rel] ?: 0)
+            if (rel.isBlank()) {
+                cache.totalCount
+            } else {
+                cache.folderCounts[rel] ?: run {
+                    val dir = File(templatesDir, rel)
+                    if (dir.isDirectory) countYamlFiles(dir) else 0
+                }
+            }
         }
     }
 
@@ -291,8 +298,23 @@ class NucleiManager(private val context: Context) {
             val dir = File(templatesDir, rel)
             if (dir.isDirectory && hasAnyEntry(dir)) existing.add(dir) else skipped.add(rel)
         }
-        return existing to skipped
+        preset.companionFolders.forEach { rel ->
+            val dir = File(templatesDir, rel)
+            if (dir.isDirectory && hasAnyEntry(dir)) existing.add(dir)
+        }
+        if (existing.isEmpty() && preset.fallbackFolderNames.isNotEmpty()) {
+            val fallback = findFallbackFolder(templatesDir, preset.fallbackFolderNames)
+            if (fallback != null) {
+                existing.add(fallback)
+                skipped.clear()
+            }
+        }
+        return existing.distinct() to skipped
     }
+
+    /** Mencari folder bernama salah satu [names] di dalam templatesDir (paling dangkal dulu). */
+    private fun findFallbackFolder(root: File, names: List<String>): File? =
+        findFallbackFolderIn(root, names)
 
     /**
      * Mencari file template preset relatif terhadap templatesDir. Urutan:
@@ -719,6 +741,22 @@ class NucleiManager(private val context: Context) {
          * dengan -tags (mis. tech,misconfig,exposure) dipilih subfolder yang sempit
          * supaya Nuclei tidak memuat seluruh 14.955 template.
          */
+        /** Mencari folder bernama salah satu [names] di dalam root (paling dangkal dulu). */
+        fun findFallbackFolderIn(root: File, names: List<String>): File? {
+            if (!root.isDirectory) return null
+            val lowerNames = names.map { it.lowercase() }
+            val candidates = runCatching {
+                root.walkTopDown()
+                    .filter { it.isDirectory && it.name.lowercase() in lowerNames }
+                    .toList()
+            }.getOrDefault(emptyList())
+            if (candidates.isEmpty()) return null
+            return candidates.minWithOrNull(
+                compareBy<File> { it.relativeTo(root).path.count { ch -> ch == '/' } }
+                    .thenBy { lowerNames.indexOf(it.name.lowercase()) }
+            )
+        }
+
         /**
          * Mencari file template preset relatif terhadap root. Urutan: path
          * persis (.yaml lalu .yml), nama sama tanpa ekstensi, nama yang
@@ -797,7 +835,7 @@ class NucleiManager(private val context: Context) {
                 .map { it.trimEnd('/') }
                 .filter { it.startsWith("$rootPath/") }
                 .map { File(it) }
-                .filter { it.isDirectory }
+                .filter { it.isDirectory || (it.isFile && it.extension.lowercase() in setOf("yaml", "yml")) }
             if (narrowExplicit.isNotEmpty()) {
                 return narrowExplicit.map { it.absolutePath }.distinct()
             }

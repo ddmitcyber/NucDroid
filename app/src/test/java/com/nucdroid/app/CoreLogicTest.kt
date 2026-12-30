@@ -269,9 +269,156 @@ class CoreLogicTest {
         assertEquals(7, preset.files.size)
         assertTrue(preset.files.contains("http/technologies/tech-detect.yaml"))
         assertTrue(preset.files.contains("http/misconfiguration/http-missing-security-headers.yaml"))
+        assertTrue(preset.files.contains("http/exposures/configs/laravel-env.yaml"))
+        assertTrue(preset.files.contains("http/exposures/configs/exposed-gitignore.yaml"))
         assertEquals("Cepat", preset.label)
         assertEquals("Kerentanan", com.nucdroid.app.nuclei.TemplatePreset.VULNERABILITIES.label)
         assertFalse(com.nucdroid.app.nuclei.TemplatePreset.VULNERABILITIES.flags.contains("info"))
+    }
+
+    @Test
+    fun dastPresetUsesDastFlagLowRateLimitAndWarning() {
+        val preset = com.nucdroid.app.nuclei.TemplatePreset.DAST
+        assertEquals("dast", preset.id)
+        assertEquals("DAST / Fuzzing (SQLi, XSS)", preset.label)
+        assertTrue(preset.flags.contains("-dast"))
+        assertTrue(preset.flags.contains("-rl 30"))
+        assertTrue(preset.flags.contains("-c 10"))
+        assertTrue(preset.flags.contains("-retries 0"))
+        assertTrue(preset.flags.contains("-severity low,medium,high,critical"))
+        assertFalse(preset.flags.contains("info"))
+        assertEquals(listOf("http/fuzzing"), preset.folders)
+        assertTrue(preset.companionFolders.contains("dast"))
+        assertTrue(preset.fallbackFolderNames.containsAll(listOf("fuzzing", "dast")))
+        val note = preset.note.orEmpty()
+        assertTrue(note.contains("payload"))
+        assertTrue(note.contains("izin"))
+        assertEquals(
+            com.nucdroid.app.nuclei.TemplatePreset.WarningLevel.WARN,
+            preset.warningLevel
+        )
+    }
+
+    @Test
+    fun parserExtractsExecutedTemplateCount() {
+        assertEquals(
+            53,
+            NucleiOutputParser.parseExecutedTemplates(
+                "[INF] Executing 53 signed templates from projectdiscovery/nuclei-templates"
+            )
+        )
+        assertEquals(
+            910,
+            NucleiOutputParser.parseExecutedTemplates("[INF] Executing 910 templates")
+        )
+        assertEquals(
+            7,
+            NucleiOutputParser.parseExecutedTemplates("[INF] Templates loaded for current scan: 7")
+        )
+        assertEquals(
+            null,
+            NucleiOutputParser.parseExecutedTemplates("[INF] Scan completed in 1.1s. 0 matches found.")
+        )
+    }
+
+    @Test
+    fun zeroFindingsExplanationDependsOnPreset() {
+        val vuln = com.nucdroid.app.ui.zeroFindingsExplanation("vuln")
+        assertTrue(vuln.contains("bukan berarti target aman"))
+        assertTrue(vuln.contains("Coba preset DAST"))
+        val cve = com.nucdroid.app.ui.zeroFindingsExplanation("cve")
+        assertTrue(cve.contains("Coba preset DAST"))
+        val dast = com.nucdroid.app.ui.zeroFindingsExplanation("dast")
+        assertTrue(dast.contains("bukan berarti target aman"))
+        assertTrue(dast.contains("Burp"))
+        assertFalse(dast.contains("Coba preset DAST"))
+    }
+
+    @Test
+    fun dastPresetCommandKeepsDastFlagAndNarrowPaths() {
+        val preset = com.nucdroid.app.nuclei.TemplatePreset.DAST
+        val prepared = CommandValidator.prepareManual(
+            "https://demo.testfire.net",
+            preset.flags,
+            settings,
+            templatesPath
+        )
+        assertTrue(prepared.error ?: "", prepared.valid)
+        val fuzzing = "$templatesPath/http/fuzzing"
+        val dast = "$templatesPath/dast"
+        val command = CommandValidator.ensureTemplatePaths(prepared.command, listOf(fuzzing, dast))
+        val tokens = CommandValidator.tokenize(command)
+        assertTrue(tokens.contains("-dast"))
+        assertEquals(2, tokens.count { it == "-t" })
+        assertTrue(tokens.contains(fuzzing))
+        assertTrue(tokens.contains(dast))
+        assertTrue(tokens.contains("-rl"))
+        assertEquals("30", tokens[tokens.indexOf("-rl") + 1])
+        assertEquals("10", tokens[tokens.indexOf("-c") + 1])
+        assertTrue(tokens.contains("-jsonl"))
+        assertTrue(tokens.contains("-nc"))
+        assertTrue(tokens.contains("-duc"))
+        assertTrue(tokens.contains("-ni"))
+        assertTrue(tokens.contains("-no-stdin"))
+        assertFalse(command.contains("-severity info"))
+    }
+
+    @Test
+    fun quickPresetCommandUsesOnlySevenTemplateFiles() {
+        val preset = com.nucdroid.app.nuclei.TemplatePreset.QUICK
+        val prepared = CommandValidator.prepareManual(
+            "https://demo.testfire.net",
+            preset.flags,
+            settings,
+            templatesPath
+        )
+        assertTrue(prepared.error ?: "", prepared.valid)
+        val files = preset.files.map { "$templatesPath/$it" }
+        val command = CommandValidator.ensureTemplatePaths(prepared.command, files)
+        val tokens = CommandValidator.tokenize(command)
+        assertEquals(7, tokens.count { it == "-t" })
+        assertTrue(tokens.containsAll(files))
+        assertFalse(tokens.contains("$templatesPath/http/technologies"))
+        assertFalse(command.contains("-tags"))
+    }
+
+    @Test
+    fun templateResolverKeepsExplicitTemplateFilesNarrow() {
+        val root = java.nio.file.Files.createTempDirectory("nucdroid-files-narrow").toFile()
+        try {
+            val dir = java.io.File(root, "http/technologies").apply { mkdirs() }
+            val file = java.io.File(dir, "tech-detect.yaml").apply { writeText("id: tech") }
+            val command = "nuclei -u http://example.com -t ${file.absolutePath} -jsonl -nc -duc -ni"
+            val paths = com.nucdroid.app.nuclei.NucleiManager.resolveTemplatePaths(root, command)
+            assertEquals(listOf(file.absolutePath), paths)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun fallbackFolderSearchFindsFuzzingOrDast() {
+        val root = java.nio.file.Files.createTempDirectory("nucdroid-fallback").toFile()
+        try {
+            java.io.File(root, "http/technologies").mkdirs()
+            assertEquals(
+                null,
+                com.nucdroid.app.nuclei.NucleiManager.findFallbackFolderIn(
+                    root,
+                    listOf("fuzzing", "dast")
+                )
+            )
+            val dast = java.io.File(root, "dast/vulnerabilities/sqli").apply { mkdirs() }
+            val found = com.nucdroid.app.nuclei.NucleiManager.findFallbackFolderIn(
+                root,
+                listOf("fuzzing", "dast")
+            )
+            assertNotNull(found)
+            assertEquals("dast", found!!.name)
+            assertTrue(dast.isDirectory)
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test

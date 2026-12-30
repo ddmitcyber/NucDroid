@@ -460,6 +460,8 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
 
     fun applyDefaultLoginPreset() = applyPreset(TemplatePreset.DEFAULT_LOGIN)
 
+    fun applyDastPreset() = applyPreset(TemplatePreset.DAST)
+
     fun runConnectionTest() {
         if (scanState.value.running) return
         if (!_ui.value.status.ready) {

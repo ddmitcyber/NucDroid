@@ -12,7 +12,7 @@ Aplikasi Android native untuk pemindaian keamanan web berbasis binary **Nuclei P
 
 - **Home / AI Scan** — status Nuclei (Ready/Not Found), versi, jumlah template, prompt besar, chip contoh termasuk preset **Cepat (Tes)**, streaming respons AI, kotak perintah monospace yang bisa diedit, RUN/STOP, terminal realtime berwarna per severity, dan tombol **TES KONEKSI**.
 - **Animasi loading** — radar scan berputar, teks status berganti tiap 2 detik, progress bar indeterminate, counter waktu/temuan/log, efek typewriter, dan tombol **BATALKAN SCAN**; bisa dimatikan lewat toggle **Animasi Loading** di Settings.
-- **Manual Mode** — tab kecil di Home untuk mengetik target dan flag Nuclei sendiri; ada preset Cepat (Tes), XSS + SQLi, Stealth, dan Agresif.
+- **Manual Mode** — tab kecil di Home untuk mengetik target dan flag Nuclei sendiri; preset Cepat (7 file template spesifik), Kerentanan, Misconfig + Exposure, CVE, Default Login, dan **DAST / Fuzzing (SQLi, XSS)** dengan flag `-dast` (rate limit 30, concurrency 10, disertai peringatan izin sebelum scan). Hasil 0 temuan dijelaskan sebagai bukan bukti target aman (bukan centang hijau), dan kartu hasil menampilkan **Template dieksekusi: N**.
 - **Results** — parsing JSONL menjadi daftar temuan, filter severity, pencarian, detail temuan, copy, share, export JSONL, dan **Analyze with AI**.
 - **History** — riwayat scan dari Room (target, prompt, command, tanggal, jumlah temuan, status termasuk CANCELLED/WARNING), scan ulang, dan hapus.
 - **Templates** — 9 kategori template beserta jumlahnya, update template, daftar file YAML, dan viewer isi YAML.

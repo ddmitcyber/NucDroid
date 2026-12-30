@@ -103,3 +103,20 @@ fun truncateMiddle(value: String, max: Int = 52): String {
     val half = (max - 3) / 2
     return value.take(half) + "..." + value.takeLast(half)
 }
+
+/**
+ * Penjelasan saat scan selesai 0 temuan tanpa error. 0 temuan bukan bukti
+ * target aman: preset berbasis template hanya memeriksa kerentanan yang
+ * sudah diketahui, bukan fuzzing form/parameter.
+ */
+fun zeroFindingsExplanation(presetId: String?): String {
+    return if (presetId.equals("dast", ignoreCase = true)) {
+        "Tidak ada template fuzzing yang cocok di target ini. Ini bukan berarti target aman, " +
+            "kerentanan logika aplikasi seperti SQLi/XSS di form tetap bisa ada dan tidak terdeteksi. " +
+            "Coba cek manual dengan Burp Suite/ZAP."
+    } else {
+        "Tidak ada template yang cocok di target ini. Ini bukan berarti target aman, " +
+            "kerentanan logika aplikasi seperti SQLi/XSS di form tidak terdeteksi preset ini. " +
+            "Coba preset DAST."
+    }
+}

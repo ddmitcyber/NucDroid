@@ -49,8 +49,10 @@ import androidx.compose.ui.unit.sp
 import com.nucdroid.app.nuclei.ScanPhase
 import com.nucdroid.app.nuclei.ScanState
 import com.nucdroid.app.ui.formatDurationPrecise
+import com.nucdroid.app.ui.zeroFindingsExplanation
 import com.nucdroid.app.ui.theme.CriticalRed
 import com.nucdroid.app.ui.theme.HighOrange
+import com.nucdroid.app.ui.theme.LowBlue
 import com.nucdroid.app.ui.theme.MediumYellow
 import com.nucdroid.app.ui.theme.NeonGreen
 import com.nucdroid.app.ui.theme.NeonTeal
@@ -88,12 +90,15 @@ fun ScanAnimationCard(
 ) {
     if (scan.phase == ScanPhase.IDLE) return
 
+    val zeroFindings = isZeroFindingsScan(scan)
     val accent = when {
         scan.running -> NeonGreen
         scan.isTest && scan.testSucceeded == true -> NeonGreen
         scan.phase == ScanPhase.FAILED || (scan.isTest && scan.testSucceeded == false) -> CriticalRed
         scan.phase == ScanPhase.CANCELLED -> HighOrange
         scan.warning != null -> MediumYellow
+        zeroFindings -> LowBlue
+        scan.phase == ScanPhase.COMPLETED && scan.findingCount > 0 -> HighOrange
         else -> NeonGreen
     }
 
@@ -149,6 +154,10 @@ fun ScanAnimationCard(
     }
 }
 
+/** Scan selesai normal tanpa temuan dan tanpa error request: bukan bukti target aman. */
+private fun isZeroFindingsScan(scan: ScanState): Boolean =
+    !scan.isTest && scan.phase == ScanPhase.COMPLETED && scan.findingCount == 0 && scan.warning == null
+
 private fun resultTitle(scan: ScanState): String {
     return when {
         scan.isTest && scan.testSucceeded == true -> "TES BERHASIL"
@@ -157,7 +166,7 @@ private fun resultTitle(scan: ScanState): String {
         scan.phase == ScanPhase.CANCELLED -> "PEMINDAIAN DIBATALKAN"
         scan.warning != null -> "0 TEMUAN, ADA ERROR REQUEST"
         scan.findingCount > 0 -> "PEMINDAIAN SELESAI"
-        else -> "PEMINDAIAN SELESAI — 0 TEMUAN"
+        else -> "0 TEMUAN — BUKAN BERARTI AMAN"
     }
 }
 
@@ -172,10 +181,14 @@ private fun resultSubtitle(scan: ScanState): String {
         scan.phase == ScanPhase.CANCELLED ->
             "Dihentikan oleh pengguna. ${scan.findingCount} temuan tersimpan."
         scan.warning != null -> scan.warning
+        isZeroFindingsScan(scan) -> zeroFindingsExplanation(scan.presetId)
         else -> "${scan.findingCount} temuan  •  exit ${scan.exitCode ?: "?"}  •  ${scan.jsonCount} JSON"
     }
     return buildString {
         append(base)
+        if (scan.executedTemplates != null) {
+            append("\nTemplate dieksekusi: ${scan.executedTemplates}")
+        }
         append("\nDurasi Nuclei: ${formatDurationPrecise(scan.nucleiDurationMs)}")
         append("  •  Durasi total aplikasi: ${formatDurationPrecise(appDurationMs(scan))}")
     }
@@ -443,11 +456,14 @@ private fun ResultBadge(
         scan.phase == ScanPhase.FAILED -> ResultKind.FAILED
         scan.phase == ScanPhase.CANCELLED -> ResultKind.CANCELLED
         scan.warning != null -> ResultKind.WARNING
-        scan.phase == ScanPhase.COMPLETED -> ResultKind.SUCCESS
+        scan.phase == ScanPhase.COMPLETED && scan.findingCount > 0 -> ResultKind.FINDINGS
+        scan.phase == ScanPhase.COMPLETED -> ResultKind.INFO
         else -> ResultKind.WARNING
     }
     val color = when (kind) {
         ResultKind.SUCCESS -> NeonGreen
+        ResultKind.INFO -> LowBlue
+        ResultKind.FINDINGS -> HighOrange
         ResultKind.WARNING -> MediumYellow
         ResultKind.FAILED -> CriticalRed
         ResultKind.CANCELLED -> HighOrange
@@ -491,7 +507,21 @@ private fun ResultBadge(
                     }
                     drawPath(path, color, style = stroke)
                 }
-                ResultKind.WARNING -> {
+                ResultKind.INFO -> {
+                    drawCircle(
+                        color = color,
+                        radius = size.minDimension * 0.048f,
+                        center = Offset(size.width * 0.5f, size.height * 0.30f)
+                    )
+                    drawLine(
+                        color = color,
+                        start = Offset(size.width * 0.5f, size.height * 0.43f),
+                        end = Offset(size.width * 0.5f, size.height * 0.72f),
+                        strokeWidth = size.minDimension * 0.08f,
+                        cap = StrokeCap.Round
+                    )
+                }
+                ResultKind.WARNING, ResultKind.FINDINGS -> {
                     val path = Path().apply {
                         moveTo(size.width * 0.5f, size.height * 0.24f)
                         lineTo(size.width * 0.78f, size.height * 0.73f)
@@ -539,7 +569,7 @@ private fun ResultBadge(
     }
 }
 
-private enum class ResultKind { SUCCESS, WARNING, FAILED, CANCELLED }
+private enum class ResultKind { SUCCESS, INFO, FINDINGS, WARNING, FAILED, CANCELLED }
 
 private fun formatElapsed(ms: Long): String {
     val totalSeconds = ms / 1000L

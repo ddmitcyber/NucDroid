@@ -128,7 +128,7 @@ class ScanService : Service() {
         }
         var dnsProxy: LocalDnsProxy? = null
         try {
-            ScanStateHolder.start(command, prompt, isTest = false)
+            ScanStateHolder.start(command, prompt, isTest = false, presetId = presetId)
             logWaktu("Tombol scan ditekan")
             ScanStateHolder.appendLine("[INFO] NucDroid memulai pemindaian...", "info")
             ScanStateHolder.appendLine("$ $command", "info")
@@ -143,6 +143,9 @@ class ScanService : Service() {
             ScanStateHolder.appendLine("[INFO] Template dir: $templatesPath", "info")
             if (preset != null) {
                 ScanStateHolder.appendLine("[INFO] Preset: ${preset.label}", "info")
+                if (preset.note != null && preset.warningLevel != TemplatePreset.WarningLevel.NONE) {
+                    ScanStateHolder.appendLine("[WARN] ${preset.note}", "info")
+                }
             }
 
             withContext(Dispatchers.IO) { NucleiPaths.migrateLegacy(this@ScanService) }
@@ -161,9 +164,15 @@ class ScanService : Service() {
                 }
                 preferredPaths = existing.map { it.absolutePath }
                 if (preferredPaths.isEmpty()) {
-                    val message = "Tidak ada folder template untuk preset ${preset.label}. " +
-                        "Folder yang dicari: ${preset.folders.joinToString(", ")}. " +
-                        "Tekan Update Templates di tab Templates lalu coba lagi."
+                    val message = if (preset == TemplatePreset.DAST) {
+                        "Preset DAST gagal: folder template 'fuzzing' atau 'dast' tidak ditemukan di $templatesPath. " +
+                            "Scan dibatalkan dan tidak memakai folder lain. " +
+                            "Buka tab Templates lalu tekan Update Templates agar folder fuzzing/dast tersedia."
+                    } else {
+                        "Tidak ada folder template untuk preset ${preset.label}. " +
+                            "Folder yang dicari: ${preset.folders.joinToString(", ")}. " +
+                            "Tekan Update Templates di tab Templates lalu coba lagi."
+                    }
                     failEarly(message)
                     return
                 }
@@ -270,7 +279,13 @@ class ScanService : Service() {
                     }
                     preferredPaths = existing.map { it.absolutePath }
                     if (preferredPaths.isEmpty()) {
-                        failEarly("Tidak ada folder template untuk preset ${preset.label} setelah update.")
+                        val message = if (preset == TemplatePreset.DAST) {
+                            "Preset DAST gagal: folder template 'fuzzing' atau 'dast' tidak ditemukan di $templatesPath " +
+                                "setelah update. Scan dibatalkan dan tidak memakai folder lain."
+                        } else {
+                            "Tidak ada folder template untuk preset ${preset.label} setelah update."
+                        }
+                        failEarly(message)
                         return
                     }
                 } else {
@@ -296,6 +311,26 @@ class ScanService : Service() {
                     "[INFO] Jumlah template preset ${preset.label} yang akan dijalankan: $estimatedCount",
                     "info"
                 )
+                if (preset.files.isNotEmpty()) {
+                    val names = preferredPaths.map { path ->
+                        runCatching {
+                            java.io.File(path).relativeTo(manager.templatesDir).path.replace('\\', '/')
+                        }.getOrDefault(path)
+                    }
+                    ScanStateHolder.appendLine(
+                        "[INFO] Preset ${preset.label}: ${names.size} file template spesifik akan dijalankan",
+                        "info"
+                    )
+                    names.forEachIndexed { index, name ->
+                        ScanStateHolder.appendLine("[INFO]   ${index + 1}. $name", "info")
+                    }
+                    if (names.size > 50) {
+                        ScanStateHolder.appendLine(
+                            "[WARN] Preset ${preset.label} belum sempit: ${names.size} template (> 50).",
+                            "info"
+                        )
+                    }
+                }
             }
 
             // Pertahankan path template sempit yang sudah ditentukan di atas.
@@ -332,6 +367,7 @@ class ScanService : Service() {
             val stdoutStats = StdoutStats()
             val requestLogCounter = AtomicInteger(0)
             val scanCompletedLogged = AtomicBoolean(false)
+            val executedTemplates = AtomicInteger(0)
             var lastNotifiedCount = 0
 
             val outcome = withContext(Dispatchers.IO) {
@@ -376,6 +412,7 @@ class ScanService : Service() {
                             sawPortClosed = sawPortClosed,
                             stdoutStats = stdoutStats,
                             requestLogCounter = requestLogCounter,
+                            executedTemplates = executedTemplates,
                             onFirstJson = {
                                 if (firstJsonLogged.compareAndSet(false, true)) {
                                     logWaktu("Baris JSON pertama diterima")
@@ -515,7 +552,8 @@ class ScanService : Service() {
                 lastStderr = outcome.lastStderr,
                 hasRequestErrors = requestErrorCount > 0,
                 requestErrorCount = requestErrorCount,
-                nucleiDurationMs = nucleiDurationMs.get().takeIf { it > 0L }
+                nucleiDurationMs = nucleiDurationMs.get().takeIf { it > 0L },
+                executedTemplates = executedTemplates.get().takeIf { it > 0 }
             )
 
             val notificationText = when {
@@ -633,6 +671,7 @@ class ScanService : Service() {
             val stdoutStats = StdoutStats()
             val requestLogCounter = AtomicInteger(0)
             val scanCompletedLogged = AtomicBoolean(false)
+            val executedTemplates = AtomicInteger(0)
 
             val outcome = withContext(Dispatchers.IO) {
                 app.container.nucleiRunner.runTest(
@@ -676,6 +715,7 @@ class ScanService : Service() {
                             sawPortClosed = sawPortClosed,
                             stdoutStats = stdoutStats,
                             requestLogCounter = requestLogCounter,
+                            executedTemplates = executedTemplates,
                             onFirstJson = {
                                 if (firstJsonLogged.compareAndSet(false, true)) {
                                     logWaktu("Baris JSON pertama diterima")
@@ -827,6 +867,7 @@ class ScanService : Service() {
         sawPortClosed: AtomicBoolean,
         stdoutStats: StdoutStats,
         requestLogCounter: AtomicInteger,
+        executedTemplates: AtomicInteger,
         onFirstJson: () -> Unit,
         onFinding: (ParsedFinding) -> Unit
     ) {
@@ -849,6 +890,13 @@ class ScanService : Service() {
 
         if (trimmed.contains("Scan completed in", ignoreCase = true)) {
             NucleiOutputParser.parseNucleiDurationMs(trimmed)?.let { nucleiDurationMs.set(it) }
+        }
+
+        // Bukti jumlah template yang benar-benar dieksekusi (penting saat 0 temuan).
+        NucleiOutputParser.parseExecutedTemplates(trimmed)?.let { count ->
+            if (executedTemplates.compareAndSet(0, count)) {
+                ScanStateHolder.appendLine("[INFO] Template dieksekusi: $count", "info")
+            }
         }
 
         val isRequestError = RequestErrorDetector.contains(trimmed)
@@ -930,7 +978,11 @@ class ScanService : Service() {
     }
 
     private fun isImportantLog(line: String): Boolean {
-        val lower = line.lowercase()
+        val trimmed = line.trim()
+        if (trimmed.startsWith("[INF]") || trimmed.startsWith("[WRN]") ||
+            trimmed.startsWith("[FTL]") || trimmed.startsWith("[ERR]")
+        ) return true
+        val lower = trimmed.lowercase()
         return lower.contains("templates loaded") ||
             lower.contains("executing") ||
             lower.contains("targets loaded") ||

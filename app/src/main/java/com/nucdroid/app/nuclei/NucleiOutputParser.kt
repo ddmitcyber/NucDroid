@@ -15,6 +15,24 @@ object NucleiOutputParser {
         "([0-9]+(?:[.,][0-9]+)?)(ns|us|µs|μs|ms|s|m|h)",
         RegexOption.IGNORE_CASE
     )
+    private val executingTemplatesRegex = Regex(
+        "executing\\s+(\\d+)\\s+(?:signed\\s+)?templates",
+        RegexOption.IGNORE_CASE
+    )
+    private val loadedTemplatesRegex = Regex(
+        "templates loaded for current scan:\\s*(\\d+)",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Jumlah template yang benar-benar dieksekusi Nuclei, diambil dari baris
+     * log "[INF] Executing 53 signed templates from ..." (atau fallback
+     * "Templates loaded for current scan: N").
+     */
+    fun parseExecutedTemplates(line: String): Int? {
+        executingTemplatesRegex.find(line)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
+        return loadedTemplatesRegex.find(line)?.groupValues?.get(1)?.toIntOrNull()
+    }
 
     /**
      * Mengambil durasi scan internal Nuclei dari log Go duration, misalnya

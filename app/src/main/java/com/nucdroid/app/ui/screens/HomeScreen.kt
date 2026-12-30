@@ -75,9 +75,11 @@ import com.nucdroid.app.ui.components.StatusBadge
 import com.nucdroid.app.ui.components.TerminalView
 import com.nucdroid.app.ui.components.neonTextFieldColors
 import com.nucdroid.app.ui.formatDurationPrecise
+import com.nucdroid.app.ui.zeroFindingsExplanation
 import com.nucdroid.app.ui.theme.BorderGreen
 import com.nucdroid.app.ui.theme.CriticalRed
 import com.nucdroid.app.ui.theme.HighOrange
+import com.nucdroid.app.ui.theme.LowBlue
 import com.nucdroid.app.ui.theme.MediumYellow
 import com.nucdroid.app.ui.theme.NeonGreen
 import com.nucdroid.app.ui.theme.NeonTeal
@@ -763,6 +765,7 @@ private fun ManualSection(
         PromptChip(text = "Misconfig + Exposure", onClick = viewModel::applyMisconfigExposurePreset)
         PromptChip(text = "CVE", onClick = viewModel::applyCvePreset)
         PromptChip(text = "Default Login", onClick = viewModel::applyDefaultLoginPreset)
+        PromptChip(text = "DAST / Fuzzing (SQLi, XSS)", onClick = viewModel::applyDastPreset)
     }
     if (ui.presetEstimate != null) {
         Spacer(Modifier.height(8.dp))
@@ -1028,11 +1031,14 @@ private fun ScanSummaryCard(
 ) {
     val isTest = scan.isTest
     val warning = scan.warning
+    val zeroFindings = !isTest && scan.phase == ScanPhase.COMPLETED &&
+        scan.findingCount == 0 && warning == null
     val color = when {
         isTest && scan.testSucceeded == true -> NeonGreen
         isTest && scan.testSucceeded == false -> CriticalRed
         scan.phase == ScanPhase.COMPLETED && warning != null -> MediumYellow
-        scan.phase == ScanPhase.COMPLETED -> NeonGreen
+        zeroFindings -> LowBlue
+        scan.phase == ScanPhase.COMPLETED -> HighOrange
         scan.phase == ScanPhase.CANCELLED -> HighOrange
         else -> CriticalRed
     }
@@ -1042,6 +1048,7 @@ private fun ScanSummaryCard(
         isTest && scan.testSucceeded == false -> "TES GAGAL"
         scan.phase == ScanPhase.COMPLETED && portTimeout -> "Target Tidak Menjawab"
         scan.phase == ScanPhase.COMPLETED && warning != null -> "0 Temuan, Ada Error Request"
+        zeroFindings -> "0 Temuan — Bukan Berarti Aman"
         scan.phase == ScanPhase.COMPLETED -> "Pemindaian Selesai"
         scan.phase == ScanPhase.CANCELLED -> "Pemindaian Dibatalkan"
         else -> "Pemindaian Gagal"
@@ -1050,6 +1057,7 @@ private fun ScanSummaryCard(
         isTest && scan.testSucceeded == true -> "OK"
         isTest && scan.testSucceeded == false -> "FAILED"
         scan.phase == ScanPhase.COMPLETED && warning != null -> "WARNING"
+        zeroFindings -> "INFO"
         else -> scan.phase.name
     }
     val message = when {
@@ -1059,6 +1067,7 @@ private fun ScanSummaryCard(
             "TES GAGAL: ${scan.error ?: "cek terminal untuk error asli dari Nuclei."}"
         warning != null -> warning
         scan.error != null -> scan.error
+        zeroFindings -> zeroFindingsExplanation(scan.presetId)
         else -> null
     }
 
@@ -1075,6 +1084,13 @@ private fun ScanSummaryCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
+                if (scan.executedTemplates != null) {
+                    Text(
+                        text = "Template dieksekusi: ${scan.executedTemplates}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
                 val appDuration = scan.finishedAt?.let { finished ->
                     if (scan.startedAt > 0L && finished >= scan.startedAt) finished - scan.startedAt else null
                 }

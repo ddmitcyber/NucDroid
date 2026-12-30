@@ -54,6 +54,7 @@ data class ScanState(
     val isTest: Boolean = false,
     val command: String = "",
     val prompt: String = "",
+    val presetId: String? = null,
     val terminalLines: List<TerminalLine> = emptyList(),
     val lineCount: Int = 0,
     val findingCount: Int = 0,
@@ -71,5 +72,6 @@ data class ScanState(
     val startedAt: Long = 0L,
     val finishedAt: Long? = null,
     val exitCode: Int? = null,
-    val nucleiDurationMs: Long? = null
+    val nucleiDurationMs: Long? = null,
+    val executedTemplates: Int? = null
 )
