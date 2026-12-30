@@ -71,7 +71,7 @@ Jika ingin mengganti binary secara manual:
 3. Salin menjadi `app/src/main/jniLibs/arm64-v8a/libnuclei.so` (pastikan executable: `chmod +x`).
 4. Build ulang APK.
 
-Binary dijalankan langsung dengan `ProcessBuilder` dari `applicationInfo.nativeLibraryDir + "/libnuclei.so"` (bukan `sh -c`). Environment proses memakai `HOME=filesDir`, `TMPDIR=cacheDir`, dan `SSL_CERT_FILE=filesDir/cacert.pem`.
+Binary dijalankan langsung dengan `ProcessBuilder` dari `applicationInfo.nativeLibraryDir + "/libnuclei.so"` (bukan `sh -c`). Semua proses Nuclei memakai environment yang sama: `HOME=filesDir/home`, `XDG_CONFIG_HOME=filesDir/home/.config`, `XDG_CACHE_HOME=filesDir/home/.cache`, `TMPDIR=cacheDir`, dan `SSL_CERT_FILE=filesDir/cacert.pem`. Path tersebut didefinisikan satu kali di `NucleiPaths.kt`.
 
 > Jika repository di-clone memakai Git LFS, jalankan `git lfs install && git lfs pull` agar `libnuclei.so` ikut terunduh.
 
@@ -81,21 +81,29 @@ Tombol **Update Nuclei** mengambil rilis terbaru dari GitHub API `ProjectDiscove
 
 Catatan Android 10+: eksekusi file dari direktori aplikasi yang writable dapat diblokir oleh kebijakan W^X. Bila itu terjadi, aplikasi mendeteksinya, memberi pesan yang jelas, dan tetap memakai binary bawaan dari `nativeLibraryDir`. Untuk benar-benar mengganti binary bawaan, ganti `libnuclei.so` lalu build ulang APK.
 
-### Update Templates
+### Template Nuclei
 
-Tombol **Update Templates** menjalankan:
+Template disimpan di `filesDir/home/nuclei-templates`. Tombol **Download / Update Template** di tab Templates (dan tombol yang sama di Home) menjalankan:
 
 ```
 libnuclei.so -update-templates -nc
 ```
 
-dengan `HOME=filesDir`, sehingga template tersimpan di `filesDir/nuclei-templates`. Flag `-duc` sengaja **tidak** dipakai di sini karena pada Nuclei 3.x flag tersebut membuat update template dilewati.
+dengan `HOME=filesDir/home`, sehingga template tersimpan di `filesDir/home/nuclei-templates`. Flag `-duc` sengaja **tidak** dipakai di sini karena pada Nuclei 3.x flag tersebut membuat update template dilewati. Output stdout/stderr dialirkan realtime ke log/terminal.
+
+Sebelum scan dimulai, `ScanService` memeriksa folder template:
+
+1. Jika belum ada atau tidak berisi file `.yaml`/`.yml`, aplikasi otomatis menjalankan `-update-templates` dan menampilkan status **Mengunduh template Nuclei...** sampai selesai.
+2. Jika folder tetap kosong, scan dibatalkan dengan pesan error yang jelas.
+3. Jika template tersedia, perintah scan selalu memakai `-t <path absolut folder template>`. Flag `-t` dari AI atau input manual diganti dengan path absolut aplikasi.
+
+Jika filter `-tags`/`-severity` tidak cocok dengan satu pun template, aplikasi menampilkan pesan agar filter dilonggarkan, bukan sekadar kode keluar 1.
 
 ## Menjalankan Pertama Kali
 
 1. Install APK debug.
 2. Izinkan notifikasi (Android 13+) agar notifikasi scan background tampil.
-3. Buka **Home**. Jika status **Nuclei Ready** dan jumlah template masih 0, tekan **Update Templates**. Tunggu sampai selesai.
+3. Buka **Home**. Template akan diunduh otomatis saat scan pertama; bisa juga lewat tab **Templates → Download / Update Template**.
 4. Buka **Settings**, isi konfigurasi AI, lalu kembali ke **Home**.
 
 ## Mengisi API Key, Base URL, dan Fetch Model

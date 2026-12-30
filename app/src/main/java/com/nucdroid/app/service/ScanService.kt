@@ -18,6 +18,7 @@ import com.nucdroid.app.ai.CommandValidator
 import com.nucdroid.app.data.local.ParsedFinding
 import com.nucdroid.app.nuclei.LocalDnsProxy
 import com.nucdroid.app.nuclei.NucleiOutputParser
+import com.nucdroid.app.nuclei.NucleiPaths
 import com.nucdroid.app.nuclei.ScanPhase
 import com.nucdroid.app.nuclei.ScanStateHolder
 import kotlinx.coroutines.CancellationException
@@ -89,11 +90,53 @@ class ScanService : Service() {
             ScanStateHolder.start(command, prompt)
             ScanStateHolder.appendLine("[INFO] NucDroid memulai pemindaian...", "info")
             ScanStateHolder.appendLine("$ $command", "info")
-            updateNotification("Menjalankan pemindaian Nuclei...", ongoing = true)
+            updateNotification("Memulai pemindaian...", ongoing = true)
 
-            var executionCommand = command
+            val manager = app.container.nucleiManager
+            val templatesPath = manager.templatesDir.absolutePath
+            ScanStateHolder.appendLine("[INFO] HOME: ${NucleiPaths.homeDir(this).absolutePath}", "info")
+            ScanStateHolder.appendLine("[INFO] Template dir: $templatesPath", "info")
+
+            var templateCount = withContext(Dispatchers.IO) {
+                NucleiPaths.migrateLegacy(this@ScanService)
+                manager.countTemplates()
+            }
+            ScanStateHolder.appendLine("[INFO] Jumlah template ditemukan: $templateCount", "info")
+
+            if (templateCount == 0) {
+                ScanStateHolder.appendLine("[INFO] Mengunduh template Nuclei...", "info")
+                updateNotification("Mengunduh template Nuclei...", ongoing = true)
+                val updateExit = withContext(Dispatchers.IO) {
+                    manager.updateTemplates { line ->
+                        if (line.isNotBlank()) {
+                            val severity = NucleiOutputParser.severityOf(line)
+                            ScanStateHolder.appendLine(line, severity, isError = severity == "error")
+                        }
+                    }
+                }
+                templateCount = withContext(Dispatchers.IO) { manager.countTemplates() }
+                ScanStateHolder.appendLine("[INFO] Jumlah template ditemukan: $templateCount", "info")
+                if (templateCount == 0) {
+                    val message = "Template Nuclei belum tersedia. Unduhan template gagal (exit $updateExit). " +
+                        "Periksa koneksi internet lalu tekan Download / Update Template di tab Templates."
+                    ScanStateHolder.appendLine("[ERROR] $message", "error", isError = true)
+                    ScanStateHolder.finish(
+                        phase = ScanPhase.FAILED,
+                        scanId = null,
+                        findingCount = 0,
+                        exitCode = updateExit,
+                        error = message
+                    )
+                    finishNotification("Gagal: template belum tersedia")
+                    return
+                }
+                ScanStateHolder.appendLine("[INFO] Template siap. Melanjutkan pemindaian...", "info")
+                updateNotification("Menjalankan pemindaian Nuclei...", ongoing = true)
+            }
+
+            var executionCommand = CommandValidator.ensureTemplatePath(command, templatesPath)
             val hasProxyFlag = runCatching {
-                CommandValidator.tokenize(command).any {
+                CommandValidator.tokenize(executionCommand).any {
                     it == "-proxy" || it == "-p" || it.startsWith("-proxy=")
                 }
             }.getOrDefault(false)
@@ -102,7 +145,7 @@ class ScanService : Service() {
                 val proxyPort = proxy.start()
                 if (proxyPort != null) {
                     dnsProxy = proxy
-                    executionCommand = "$command -proxy http://127.0.0.1:$proxyPort"
+                    executionCommand = "$executionCommand -proxy http://127.0.0.1:$proxyPort"
                     ScanStateHolder.appendLine(
                         "[INFO] Resolver DNS lokal aktif di 127.0.0.1:$proxyPort untuk koneksi HTTP/HTTPS.",
                         null
@@ -111,6 +154,9 @@ class ScanService : Service() {
                     proxy.close()
                 }
             }
+            executionCommand = CommandValidator.ensureTemplatePath(executionCommand, templatesPath)
+            ScanStateHolder.setCommand(executionCommand)
+            ScanStateHolder.appendLine("[INFO] Perintah: $executionCommand", "info")
 
             val findings = mutableListOf<ParsedFinding>()
             var lastNotifiedCount = 0

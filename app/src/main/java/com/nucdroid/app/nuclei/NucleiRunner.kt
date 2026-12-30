@@ -1,17 +1,12 @@
 package com.nucdroid.app.nuclei
 
-import android.content.Context
 import com.nucdroid.app.ai.CommandValidator
-import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class NucleiRunner(
-    context: Context,
     private val manager: NucleiManager
 ) {
-    private val appContext = context.applicationContext
-
     @Volatile
     private var currentProcess: Process? = null
     private val stopRequested = AtomicBoolean(false)
@@ -28,23 +23,24 @@ class NucleiRunner(
             return RunOutcome(-1, false, "Perintah harus diawali nuclei.")
         }
 
+        val templatesPath = manager.templatesDir.absolutePath
+        if (manager.countTemplates() == 0) {
+            return RunOutcome(
+                -1,
+                false,
+                "Template Nuclei belum tersedia di $templatesPath. Buka tab Templates lalu tekan Download / Update Template."
+            )
+        }
+
         val binary = manager.resolveBinary()
             ?: return RunOutcome(-1, false, "Binary nuclei tidak ditemukan di perangkat.")
-        val caBundle = manager.ensureCaBundle()
 
-        val args = listOf(binary.absolutePath) + tokens.drop(1)
+        // Pengaman terakhir: apa pun isi perintah, args selalu memakai -t absolut.
+        val finalTokens = CommandValidator.ensureTemplatePathArgs(tokens, templatesPath)
+        val args = listOf(binary.absolutePath) + finalTokens.drop(1)
+
         val process = try {
-            val builder = ProcessBuilder(args)
-            builder.directory(appContext.filesDir)
-            val env = builder.environment()
-            env["HOME"] = appContext.filesDir.absolutePath
-            env["TMPDIR"] = appContext.cacheDir.absolutePath
-            env["XDG_CONFIG_HOME"] = File(appContext.filesDir, ".config").apply { mkdirs() }.absolutePath
-            env["XDG_CACHE_HOME"] = appContext.cacheDir.absolutePath
-            env["TERM"] = "dumb"
-            if (caBundle != null) {
-                env["SSL_CERT_FILE"] = caBundle.absolutePath
-            }
+            val builder = manager.processBuilder(args)
             builder.redirectErrorStream(true)
             builder.start()
         } catch (e: Exception) {
@@ -55,10 +51,14 @@ class NucleiRunner(
         if (stopRequested.get()) process.destroy()
 
         var readError: String? = null
+        var noTemplatesError = false
         try {
             process.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                 while (true) {
                     val line = reader.readLine() ?: break
+                    if (line.contains("no templates provided for scan", ignoreCase = true)) {
+                        noTemplatesError = true
+                    }
                     runCatching { onLine(line) }
                 }
             }
@@ -82,6 +82,7 @@ class NucleiRunner(
         val error = when {
             stopped -> null
             readError != null -> readError
+            noTemplatesError -> NO_MATCHING_TEMPLATES_MESSAGE
             exit != 0 -> "Nuclei keluar dengan kode $exit."
             else -> null
         }
@@ -103,5 +104,10 @@ class NucleiRunner(
             } catch (_: Exception) {
             }
         }.start()
+    }
+
+    companion object {
+        const val NO_MATCHING_TEMPLATES_MESSAGE =
+            "Template ada, tapi tidak ada yang cocok dengan filter tags/severity yang dipilih. Coba longgarkan filter."
     }
 }

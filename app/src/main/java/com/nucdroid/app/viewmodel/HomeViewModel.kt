@@ -12,6 +12,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,6 +52,14 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
 
     init {
         refreshStatus()
+        viewModelScope.launch {
+            scanState.map { it.running }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { running ->
+                    if (!running) refreshStatus()
+                }
+        }
         viewModelScope.launch {
             container.scanDraft.collect { draft ->
                 if (draft != null) {
@@ -93,12 +104,16 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
         refreshManualPreview()
     }
 
+    private val templatesPath: String
+        get() = container.nucleiManager.templatesDir.absolutePath
+
     private fun refreshManualPreview() {
         val current = _ui.value
         val prepared = CommandValidator.prepareManual(
             current.manualTarget,
             current.manualFlags,
-            container.settingsStore.settings.value.nuclei
+            container.settingsStore.settings.value.nuclei,
+            templatesPath
         )
         _ui.update {
             it.copy(manualPreview = prepared.command.ifBlank { prepared.error.orEmpty() })
@@ -159,7 +174,8 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
                     } else {
                         val prepared = CommandValidator.prepare(
                             aiResult.command,
-                            container.settingsStore.settings.value.nuclei
+                            container.settingsStore.settings.value.nuclei,
+                            templatesPath
                         )
                         _ui.update {
                             it.copy(
@@ -192,7 +208,8 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
         if (scanState.value.running) return
         val prepared = CommandValidator.prepare(
             current.command,
-            container.settingsStore.settings.value.nuclei
+            container.settingsStore.settings.value.nuclei,
+            templatesPath
         )
         if (!prepared.valid) {
             _ui.update { it.copy(error = prepared.error ?: "Perintah tidak valid.") }
@@ -220,7 +237,8 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
         val prepared = CommandValidator.prepareManual(
             current.manualTarget,
             current.manualFlags,
-            container.settingsStore.settings.value.nuclei
+            container.settingsStore.settings.value.nuclei,
+            templatesPath
         )
         if (!prepared.valid) {
             _ui.update { it.copy(error = prepared.error ?: "Perintah manual tidak valid.") }

@@ -23,9 +23,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -33,8 +35,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -76,6 +82,7 @@ fun TemplatesScreen(factory: NucDroidViewModelFactory) {
     val viewModel: TemplatesViewModel = viewModel(factory = factory)
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val scan by ScanStateHolder.state.collectAsStateWithLifecycle()
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -85,7 +92,7 @@ fun TemplatesScreen(factory: NucDroidViewModelFactory) {
         item {
             ScreenHeader(
                 title = "Templates",
-                subtitle = "Kategori template Nuclei di filesDir/nuclei-templates"
+                subtitle = "Kategori template Nuclei di folder internal aplikasi"
             )
         }
 
@@ -105,24 +112,60 @@ fun TemplatesScreen(factory: NucDroidViewModelFactory) {
                         )
                     }
                     StatusBadge(
-                        text = if (ui.totalTemplates > 0) "SIAP" else "KOSONG",
-                        color = if (ui.totalTemplates > 0) NeonGreen else TextMuted,
+                        text = when {
+                            ui.update.active -> "SEDANG MENGUNDUH"
+                            ui.totalTemplates > 0 -> "SIAP"
+                            else -> "BELUM DIDOWNLOAD"
+                        },
+                        color = when {
+                            ui.update.active -> NeonTeal
+                            ui.totalTemplates > 0 -> NeonGreen
+                            else -> TextMuted
+                        },
                         showDot = false
                     )
                 }
                 Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "FOLDER TEMPLATE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted
+                )
+                Spacer(Modifier.height(2.dp))
+                SelectionContainer {
+                    Text(
+                        text = ui.templateDir.ifBlank { "-" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NeonGreen,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
                 NeonOutlineButton(
-                    text = "UPDATE TEMPLATES",
+                    text = "DOWNLOAD / UPDATE TEMPLATE",
                     onClick = viewModel::updateTemplates,
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !ui.update.active && !scan.running,
                     loading = ui.update.active,
                     icon = Icons.Default.Refresh
                 )
-                if (ui.totalTemplates == 0) {
+                if (ui.totalTemplates > 0) {
+                    Spacer(Modifier.height(8.dp))
+                    NeonOutlineButton(
+                        text = "HAPUS TEMPLATE",
+                        onClick = { showDeleteConfirm = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !ui.update.active && !scan.running,
+                        icon = Icons.Default.Delete,
+                        tint = CriticalRed
+                    )
+                }
+                if (ui.totalTemplates == 0 && !ui.update.active) {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Belum ada template. Tekan Update Templates untuk menjalankan nuclei -update-templates ke folder aplikasi.",
+                        text = "Belum ada template. Tekan Download / Update Template untuk menjalankan nuclei -update-templates ke folder aplikasi.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
@@ -187,6 +230,37 @@ fun TemplatesScreen(factory: NucDroidViewModelFactory) {
             content = ui.fileContent,
             loading = ui.loadingFile,
             onDismiss = viewModel::closeFile
+        )
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = SurfaceVariantDark,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Hapus semua template?") },
+            text = {
+                Text(
+                    "Sebanyak ${ui.totalTemplates} file template di folder aplikasi akan dihapus. " +
+                        "Scan berikutnya perlu mengunduh ulang template."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        viewModel.deleteTemplates()
+                    }
+                ) {
+                    Text("HAPUS", color = CriticalRed, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("BATAL", color = NeonGreen)
+                }
+            }
         )
     }
 }

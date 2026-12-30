@@ -3,6 +3,7 @@ package com.nucdroid.app.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nucdroid.app.AppContainer
+import com.nucdroid.app.nuclei.NucleiPaths
 import com.nucdroid.app.nuclei.TemplateCategory
 import com.nucdroid.app.nuclei.TemplateFile
 import com.nucdroid.app.nuclei.UpdateProgress
@@ -15,6 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 data class TemplatesUiState(
+    val templateDir: String = "",
     val categories: List<TemplateCategory> = emptyList(),
     val totalTemplates: Int = 0,
     val update: UpdateProgress = UpdateProgress(),
@@ -38,12 +40,46 @@ class TemplatesViewModel(private val container: AppContainer) : ViewModel() {
 
     fun refresh() {
         viewModelScope.launch {
-            val categories = withContext(Dispatchers.IO) {
-                container.nucleiManager.listTemplateCategories()
+            val templateDir = container.nucleiManager.templatesDir.absolutePath
+            val (categories, total) = withContext(Dispatchers.IO) {
+                NucleiPaths.migrateLegacy(container.appContext)
+                val cats = container.nucleiManager.listTemplateCategories()
+                cats to container.nucleiManager.countTemplates()
             }
-            val total = withContext(Dispatchers.IO) { container.nucleiManager.countTemplates() }
             _ui.update {
-                it.copy(categories = categories, totalTemplates = total)
+                it.copy(templateDir = templateDir, categories = categories, totalTemplates = total)
+            }
+        }
+    }
+
+    fun deleteTemplates() {
+        if (_ui.value.update.active) return
+        _ui.update {
+            it.copy(
+                update = UpdateProgress(true, -1, "Menghapus template..."),
+                log = emptyList()
+            )
+        }
+        viewModelScope.launch {
+            val deleted = withContext(Dispatchers.IO) { container.nucleiManager.deleteTemplates() }
+            val (categories, total) = withContext(Dispatchers.IO) {
+                val cats = container.nucleiManager.listTemplateCategories()
+                cats to container.nucleiManager.countTemplates()
+            }
+            _ui.update {
+                it.copy(
+                    categories = categories,
+                    totalTemplates = total,
+                    selectedCategory = null,
+                    files = emptyList(),
+                    selectedFile = null,
+                    fileContent = null,
+                    update = if (deleted) {
+                        UpdateProgress(false, 0, "Template dihapus. Tekan Download / Update Template untuk mengunduh ulang.")
+                    } else {
+                        UpdateProgress(false, 0, "Gagal menghapus template.", "Folder template tidak dapat dihapus.")
+                    }
+                )
             }
         }
     }

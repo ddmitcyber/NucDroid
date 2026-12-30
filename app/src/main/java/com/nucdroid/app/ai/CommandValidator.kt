@@ -5,6 +5,7 @@ import com.nucdroid.app.data.NucleiSettings
 object CommandValidator {
 
     private val REQUIRED_FLAGS = listOf("-jsonl", "-silent", "-nc", "-duc")
+    private val TEMPLATE_FLAGS = setOf("-t", "-template", "-templates")
     private val FORBIDDEN_FLAGS = setOf("-update-templates", "-ut", "-version", "-h", "-help", "-o", "-output")
     private val FORBIDDEN_PATTERNS = listOf(";", "&&", "||", "|", "`", "$(", "$", ">", "<", "&", "\n", "\r", "\u0000")
 
@@ -131,15 +132,21 @@ object CommandValidator {
         return command + " " + suffix.joinToString(" ")
     }
 
-    fun prepare(raw: String, settings: NucleiSettings): PreparedCommand {
+    fun prepare(raw: String, settings: NucleiSettings, templatesPath: String): PreparedCommand {
         val validated = validate(raw)
         if (!validated.valid) return validated
         val withDefaults = applyDefaults(validated.command, settings)
-        val revalidated = validate(withDefaults)
-        return if (revalidated.valid) revalidated else validated
+        val withTemplate = ensureTemplatePath(withDefaults, templatesPath)
+        val revalidated = validate(withTemplate)
+        return if (revalidated.valid) revalidated else validate(ensureTemplatePath(validated.command, templatesPath))
     }
 
-    fun prepareManual(targetRaw: String, flagsRaw: String, settings: NucleiSettings): PreparedCommand {
+    fun prepareManual(
+        targetRaw: String,
+        flagsRaw: String,
+        settings: NucleiSettings,
+        templatesPath: String
+    ): PreparedCommand {
         val flags = flagsRaw.trim()
         val target = normalizeTarget(targetRaw)
         val base = if (flags.startsWith("nuclei ") || flags == "nuclei") {
@@ -154,7 +161,51 @@ object CommandValidator {
         val validated = validate(base)
         if (!validated.valid) return validated
         val withDefaults = applyDefaults(validated.command, settings)
-        return validate(withDefaults)
+        return validate(ensureTemplatePath(withDefaults, templatesPath))
+    }
+
+    /**
+     * Memastikan perintah selalu memakai -t dengan path template absolut milik
+     * aplikasi. Flag -t/-template/-templates yang sudah ada (misalnya dari AI
+     * atau hasil edit manual) dibuang lalu diganti path absolut.
+     */
+    fun ensureTemplatePath(command: String, templatesPath: String): String {
+        if (templatesPath.isBlank()) return command
+        val tokens = runCatching { tokenize(command) }.getOrNull() ?: return command
+        if (tokens.isEmpty() || tokens.first() != "nuclei") return command
+        return rebuildWithTemplate(tokens, templatesPath)
+    }
+
+    /** Versi list untuk ProcessBuilder, dipakai NucleiRunner sebagai pengaman terakhir. */
+    fun ensureTemplatePathArgs(tokens: List<String>, templatesPath: String): List<String> {
+        if (templatesPath.isBlank()) return tokens
+        if (tokens.isEmpty() || tokens.first() != "nuclei") return tokens
+        return tokenize(rebuildWithTemplate(tokens, templatesPath))
+    }
+
+    private fun rebuildWithTemplate(tokens: List<String>, templatesPath: String): String {
+        val output = mutableListOf("nuclei", "-t", quoteArg(templatesPath))
+        var index = 1
+        while (index < tokens.size) {
+            val token = tokens[index]
+            val lower = token.lowercase()
+            when {
+                lower in TEMPLATE_FLAGS -> {
+                    // Buang flag beserta nilainya bila ada.
+                    index += if (index + 1 < tokens.size && !tokens[index + 1].startsWith("-")) 2 else 1
+                }
+                lower.startsWith("-t=") ||
+                    lower.startsWith("-template=") ||
+                    lower.startsWith("-templates=") -> {
+                    index += 1
+                }
+                else -> {
+                    output.add(quoteArg(token))
+                    index += 1
+                }
+            }
+        }
+        return output.joinToString(" ")
     }
 
     fun extractTarget(command: String): String {

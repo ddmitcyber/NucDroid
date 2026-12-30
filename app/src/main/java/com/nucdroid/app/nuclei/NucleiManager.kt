@@ -21,7 +21,7 @@ class NucleiManager(private val context: Context) {
 
     val nativeBinary: File = File(appContext.applicationInfo.nativeLibraryDir, "libnuclei.so")
     val downloadedBinary: File = File(appContext.filesDir, "bin/libnuclei.so")
-    val templatesDir: File = File(appContext.filesDir, "nuclei-templates")
+    val templatesDir: File = NucleiPaths.templatesDir(appContext)
     private val updateDir: File = File(appContext.cacheDir, "update")
 
     @Volatile
@@ -51,7 +51,7 @@ class NucleiManager(private val context: Context) {
 
     @Synchronized
     fun ensureCaBundle(): File? {
-        val destination = File(appContext.filesDir, "cacert.pem")
+        val destination = NucleiPaths.caBundle(appContext)
         if (destination.isFile && destination.length() > 10_000) return destination
         return runCatching {
             appContext.assets.open("cacert.pem").use { input ->
@@ -81,6 +81,8 @@ class NucleiManager(private val context: Context) {
     }
 
     suspend fun getStatus(): NucleiStatus = withContext(Dispatchers.IO) {
+        NucleiPaths.ensure(appContext)
+        NucleiPaths.migrateLegacy(appContext)
         ensureCaBundle()
         val templateCount = countTemplates()
         if (!isArm64Device()) {
@@ -201,12 +203,17 @@ class NucleiManager(private val context: Context) {
             return -1
         }
         try {
+            NucleiPaths.ensure(appContext)
+            NucleiPaths.migrateLegacy(appContext)
             ensureCaBundle()
             val binary = resolveBinary()
             if (binary == null) {
                 onLine("[ERROR] Binary nuclei belum tersedia. Unduh Nuclei terlebih dahulu.")
                 return -1
             }
+            onLine("[INFO] HOME: ${NucleiPaths.homeDir(appContext).absolutePath}")
+            onLine("[INFO] Template dir: ${templatesDir.absolutePath}")
+            onLine("[INFO] Menjalankan nuclei -update-templates ...")
             val proxy = LocalDnsProxy()
             val proxyPort = proxy.start()
             return try {
@@ -221,7 +228,7 @@ class NucleiManager(private val context: Context) {
                         add(proxyUrl)
                     }
                 }
-                val builder = newProcessBuilder(args)
+                val builder = processBuilder(args)
                 if (proxyUrl != null) {
                     val env = builder.environment()
                     env["HTTP_PROXY"] = proxyUrl
@@ -239,7 +246,9 @@ class NucleiManager(private val context: Context) {
                         onLine(line)
                     }
                 }
-                process.waitFor()
+                val exit = process.waitFor()
+                onLine("[INFO] Update templates selesai dengan kode $exit.")
+                exit
             } catch (e: Exception) {
                 onLine("[ERROR] Gagal update templates: ${e.message ?: e.javaClass.simpleName}")
                 -1
@@ -250,6 +259,36 @@ class NucleiManager(private val context: Context) {
             templateUpdateLock.set(false)
         }
     }
+
+    /**
+     * Memastikan template tersedia. Jika folder template kosong, jalankan
+     * nuclei -update-templates (tanpa -duc) dan alirkan outputnya ke [onLine].
+     * Mengembalikan jumlah template YAML setelah proses selesai.
+     */
+    fun ensureTemplatesReady(onLine: (String) -> Unit): Int {
+        NucleiPaths.ensure(appContext)
+        NucleiPaths.migrateLegacy(appContext)
+        var count = countTemplates()
+        if (count > 0) return count
+        onLine("[INFO] Template belum tersedia. Mengunduh template Nuclei...")
+        val exit = updateTemplates(onLine)
+        count = countTemplates()
+        if (count == 0) {
+            onLine("[ERROR] Folder template masih kosong setelah update (exit $exit).")
+        }
+        return count
+    }
+
+    /** Menghapus seluruh isi folder template. Mengembalikan true bila folder sudah tidak berisi template. */
+    fun deleteTemplates(): Boolean {
+        if (templateUpdateLock.get()) return false
+        return runCatching {
+            NucleiPaths.migrateLegacy(appContext)
+            if (templatesDir.exists()) templatesDir.deleteRecursively()
+            countTemplates() == 0
+        }.getOrDefault(false)
+    }
+
 
     suspend fun downloadAndInstallNuclei(
         onProgress: (UpdateProgress) -> Unit
@@ -425,16 +464,21 @@ class NucleiManager(private val context: Context) {
         return destination
     }
 
-    private fun newProcessBuilder(args: List<String>): ProcessBuilder {
+    /**
+     * Satu-satunya tempat pembuatan ProcessBuilder Nuclei. Semua proses
+     * (version, update templates, scan) memakai environment yang sama.
+     */
+    fun processBuilder(args: List<String>): ProcessBuilder {
+        val home = NucleiPaths.ensure(appContext)
         val builder = ProcessBuilder(args)
-        builder.directory(appContext.filesDir)
+        builder.directory(home)
         val env = builder.environment()
-        env["HOME"] = appContext.filesDir.absolutePath
-        env["TMPDIR"] = appContext.cacheDir.absolutePath
-        env["XDG_CONFIG_HOME"] = File(appContext.filesDir, ".config").apply { mkdirs() }.absolutePath
-        env["XDG_CACHE_HOME"] = appContext.cacheDir.absolutePath
+        env["HOME"] = home.absolutePath
+        env["XDG_CONFIG_HOME"] = NucleiPaths.configDir(appContext).absolutePath
+        env["XDG_CACHE_HOME"] = NucleiPaths.cacheDir(appContext).absolutePath
+        env["TMPDIR"] = NucleiPaths.tmpDir(appContext).absolutePath
         env["TERM"] = "dumb"
-        File(appContext.filesDir, "cacert.pem").takeIf { it.isFile }?.let { ca ->
+        NucleiPaths.caBundle(appContext).takeIf { it.isFile }?.let { ca ->
             env["SSL_CERT_FILE"] = ca.absolutePath
         }
         return builder
@@ -442,7 +486,7 @@ class NucleiManager(private val context: Context) {
 
     private fun runShortCommand(args: List<String>, timeoutSeconds: Long): ShortResult {
         return try {
-            val process = newProcessBuilder(args).redirectErrorStream(true).start()
+            val process = processBuilder(args).redirectErrorStream(true).start()
             val output = StringBuilder()
             val readerThread = Thread {
                 try {

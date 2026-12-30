@@ -40,6 +40,11 @@ object ScanStateHolder {
     }
 
     @Synchronized
+    fun setCommand(command: String) {
+        _state.value = _state.value.copy(command = command)
+    }
+
+    @Synchronized
     fun setFindingCount(count: Int) {
         _state.value = _state.value.copy(findingCount = count)
     }

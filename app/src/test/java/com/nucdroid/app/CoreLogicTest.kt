@@ -20,6 +20,7 @@ import kotlin.concurrent.thread
 class CoreLogicTest {
 
     private val settings = NucleiSettings()
+    private val templatesPath = "/data/user/0/com.nucdroid.app/files/home/nuclei-templates"
 
     @Test
     fun validatorRejectsShellOperatorsAndOtherCommands() {
@@ -43,7 +44,8 @@ class CoreLogicTest {
     fun validatorAddsRequiredFlagsAndDefaults() {
         val result = CommandValidator.prepare(
             "nuclei -u https://example.com -tags xss,sqli -severity high,critical",
-            settings
+            settings,
+            templatesPath
         )
         assertTrue(result.error ?: "", result.valid)
         assertTrue(result.command.contains("-jsonl"))
@@ -53,7 +55,29 @@ class CoreLogicTest {
         assertTrue(result.command.contains("-rl 50"))
         assertTrue(result.command.contains("-c 25"))
         assertTrue(result.command.contains("-timeout 10"))
+        assertTrue(result.command, result.command.contains("-t $templatesPath"))
         assertEquals("https://example.com", result.target)
+    }
+
+    @Test
+    fun validatorAlwaysReplacesTemplateFlagWithAbsolutePath() {
+        val result = CommandValidator.prepare(
+            "nuclei -u https://example.com -t http/cves -tags cve",
+            settings,
+            templatesPath
+        )
+        assertTrue(result.error ?: "", result.valid)
+        assertTrue(result.command, result.command.startsWith("nuclei -t $templatesPath -u https://example.com"))
+        assertFalse(result.command.contains("-t http/cves"))
+        assertEquals(1, CommandValidator.tokenize(result.command).count { it == "-t" })
+
+        val args = CommandValidator.ensureTemplatePathArgs(
+            CommandValidator.tokenize("nuclei -u https://example.com -jsonl"),
+            templatesPath
+        )
+        assertEquals("nuclei", args.first())
+        assertEquals("-t", args[1])
+        assertEquals(templatesPath, args[2])
     }
 
     @Test
@@ -68,7 +92,8 @@ class CoreLogicTest {
         )
         val result = CommandValidator.prepare(
             "nuclei -u https://example.com -rl 10 -c 10 -tags cve",
-            custom
+            custom,
+            templatesPath
         )
         assertTrue(result.error ?: "", result.valid)
         assertTrue(result.command.contains("-rl 10"))
@@ -84,10 +109,11 @@ class CoreLogicTest {
         val result = CommandValidator.prepareManual(
             "example.com",
             "-tags xss -severity high,critical",
-            settings
+            settings,
+            templatesPath
         )
         assertTrue(result.error ?: "", result.valid)
-        assertTrue(result.command.startsWith("nuclei -u https://example.com -tags xss -severity high,critical"))
+        assertTrue(result.command.startsWith("nuclei -t $templatesPath -u https://example.com -tags xss -severity high,critical"))
         assertTrue(result.command.contains("-jsonl"))
         assertEquals("https://example.com", result.target)
     }

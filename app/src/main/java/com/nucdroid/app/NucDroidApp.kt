@@ -27,7 +27,7 @@ class AppContainer(context: Context) {
     val repository: ScanRepository = ScanRepository(database.scanDao())
     val settingsStore: SettingsStore = SettingsStore(appContext)
     val nucleiManager: NucleiManager = NucleiManager(appContext)
-    val nucleiRunner: NucleiRunner = NucleiRunner(appContext, nucleiManager)
+    val nucleiRunner: NucleiRunner = NucleiRunner(nucleiManager)
     val aiClient: AiClient = AiClient(settingsStore)
     val scanDraft = MutableStateFlow<ScanDraft?>(null)
 }

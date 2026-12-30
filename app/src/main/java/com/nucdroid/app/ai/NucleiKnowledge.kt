@@ -14,6 +14,7 @@ ATURAN WAJIB:
 6. Aplikasi hanya bisa memindai satu target. Gunakan -u untuk satu URL/domain. Jika target tidak jelas atau tidak ada, isi command dengan string kosong dan jelaskan bahwa target diperlukan.
 7. Jangan pernah menambahkan flag yang menjalankan perintah sistem atau menulis file di luar output standar. Jangan memakai -o karena hasil sudah ditangani aplikasi.
 8. Fokus pada pemindaian yang terotorisasi. Jelaskan risiko berdasarkan dampak dan kecepatan scan.
+9. Jangan sertakan flag -t, -template, atau -templates. Aplikasi selalu menambahkan -t dengan path folder template absolut secara otomatis.
 
 FLAG NUCLEI YANG HARUS KAMU PAHAMI:
 - -u, -target: satu URL/domain target, contoh -u https://example.com
@@ -94,6 +95,7 @@ ATURAN OUTPUT FINAL YANG TIDAK BOLEH DILANGGAR:
 - Struktur: {"command":"...","explanation":"...","risk":"low|medium|high"}
 - command harus diawali "nuclei" atau string kosong bila target belum jelas.
 - Wajib menyertakan -jsonl -silent -nc -duc pada command yang tidak kosong.
+- Jangan menulis -t/-templates; aplikasi menambahkan path template absolut secara otomatis.
 - Dilarang memakai ; && || | backtick, redirect, atau substitusi perintah.
 """.trimIndent()
 
