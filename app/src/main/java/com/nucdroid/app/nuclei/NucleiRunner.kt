@@ -3,11 +3,14 @@ package com.nucdroid.app.nuclei
 import com.nucdroid.app.ai.CommandValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 class NucleiRunner(
@@ -24,6 +27,8 @@ class NucleiRunner(
         onProcessExit: () -> Unit = {},
         onFirstLog: () -> Unit = {},
         onTemplatesLoaded: () -> Unit = {},
+        onScanCompleted: () -> Unit = {},
+        onForcedStop: () -> Unit = {},
         onLine: (String, Boolean) -> Unit
     ): RunOutcome {
         val tokens = try {
@@ -51,7 +56,9 @@ class NucleiRunner(
             onProcessStarted,
             onProcessExit,
             onFirstLog,
-            onTemplatesLoaded
+            onTemplatesLoaded,
+            onScanCompleted,
+            onForcedStop
         )
     }
 
@@ -62,6 +69,8 @@ class NucleiRunner(
         onProcessExit: () -> Unit = {},
         onFirstLog: () -> Unit = {},
         onTemplatesLoaded: () -> Unit = {},
+        onScanCompleted: () -> Unit = {},
+        onForcedStop: () -> Unit = {},
         onLine: (String, Boolean) -> Unit
     ): RunOutcome {
         if (!template.isFile) {
@@ -73,7 +82,9 @@ class NucleiRunner(
             onProcessStarted,
             onProcessExit,
             onFirstLog,
-            onTemplatesLoaded
+            onTemplatesLoaded,
+            onScanCompleted,
+            onForcedStop
         )
     }
 
@@ -83,14 +94,18 @@ class NucleiRunner(
         onProcessStarted: () -> Unit,
         onProcessExit: () -> Unit,
         onFirstLog: () -> Unit = {},
-        onTemplatesLoaded: () -> Unit = {}
+        onTemplatesLoaded: () -> Unit = {},
+        onScanCompleted: () -> Unit = {},
+        onForcedStop: () -> Unit = {}
     ): RunOutcome = withContext(Dispatchers.IO) {
         stopRequested.set(false)
 
         val binary = manager.resolveBinary()
             ?: return@withContext RunOutcome(-1, false, "Binary nuclei tidak ditemukan di perangkat.")
 
-        val args = listOf(binary.absolutePath) + tokens.drop(1)
+        // Pengaman terakhir: -jsonl, -nc, -duc, -ni wajib ada; -stats dibuang.
+        val safeTokens = CommandValidator.ensureRequiredFlagArgs(tokens)
+        val args = listOf(binary.absolutePath) + safeTokens.drop(1)
         val process = try {
             // stdout dan stderr dibaca terpisah, jadi redirectErrorStream harus OFF.
             manager.processBuilder(args).start()
@@ -99,6 +114,9 @@ class NucleiRunner(
         }
 
         currentProcess = process
+        // Tutup stdin proses: Nuclei menganggap pipe stdin yang terbuka sebagai input
+        // dan menunggu -input-read-timeout (default 3 menit) sebelum scan mulai.
+        runCatching { process.outputStream.close() }
         if (stopRequested.get()) process.destroy()
         onProcessStarted()
 
@@ -108,8 +126,12 @@ class NucleiRunner(
         val readError = AtomicReference<String?>(null)
         val firstLogSeen = AtomicBoolean(false)
         val templatesLoadedSeen = AtomicBoolean(false)
+        val scanCompletedSeen = AtomicBoolean(false)
+        val forcedStop = AtomicBoolean(false)
+        val lastOutputAt = AtomicLong(System.currentTimeMillis())
 
         fun observeLine(line: String) {
+            lastOutputAt.set(System.currentTimeMillis())
             if (line.isBlank()) return
             if (firstLogSeen.compareAndSet(false, true)) {
                 runCatching { onFirstLog() }
@@ -118,6 +140,11 @@ class NucleiRunner(
             if (lower.contains("templates loaded") || lower.contains("executing")) {
                 if (templatesLoadedSeen.compareAndSet(false, true)) {
                     runCatching { onTemplatesLoaded() }
+                }
+            }
+            if (lower.contains("scan completed in")) {
+                if (scanCompletedSeen.compareAndSet(false, true)) {
+                    runCatching { onScanCompleted() }
                 }
             }
         }
@@ -166,6 +193,24 @@ class NucleiRunner(
                 }
             }
 
+            // Watchdog: jika "Scan completed" sudah diterima dan tidak ada output baru
+            // selama 3 detik tetapi proses masih hidup, anggap scan selesai lalu hentikan paksa.
+            val watchdogJob = launch {
+                while (isActive && process.isAlive) {
+                    delay(250)
+                    val idleMs = System.currentTimeMillis() - lastOutputAt.get()
+                    if (scanCompletedSeen.get() && idleMs >= 3000L) {
+                        if (forcedStop.compareAndSet(false, true)) {
+                            runCatching { onForcedStop() }
+                            runCatching { process.destroy() }
+                            delay(400)
+                            if (process.isAlive) runCatching { process.destroyForcibly() }
+                        }
+                        break
+                    }
+                }
+            }
+
             val exit = try {
                 process.waitFor()
             } catch (e: InterruptedException) {
@@ -174,24 +219,27 @@ class NucleiRunner(
                 -1
             } finally {
                 currentProcess = null
+                watchdogJob.cancel()
             }
             onProcessExit()
 
-            // Proses sudah exit; pembaca akan selesai saat EOF. Tidak ada timeout/delay tambahan.
+            // Proses sudah exit; pembaca akan selesai saat EOF.
             stdoutJob.join()
             stderrJob.join()
 
             val stopped = stopRequested.get()
+            val wasForced = forcedStop.get()
             val stderrTail = (lastErrorStderr.get() ?: lastStderr.get())?.takeIf { it.isNotBlank() }
             val error = when {
                 stopped -> null
+                wasForced -> null
                 noTemplatesError.get() -> NO_MATCHING_TEMPLATES_MESSAGE
                 readError.get() != null -> readError.get()
                 exit != 0 -> stderrTail?.let { "Nuclei keluar dengan kode $exit: ${it.take(400)}" }
                     ?: "Nuclei keluar dengan kode $exit."
                 else -> null
             }
-            RunOutcome(exit, stopped, error, stderrTail)
+            RunOutcome(exit, stopped, error, stderrTail, wasForced)
         }
     }
 

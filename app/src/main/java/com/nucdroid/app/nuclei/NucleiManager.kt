@@ -116,7 +116,7 @@ class NucleiManager(private val context: Context) {
 
         var lastError = ""
         for (file in candidates) {
-            val result = runShortCommand(listOf(file.absolutePath, "-version"), 20)
+            val result = runShortCommand(listOf(file.absolutePath, "-version"), 5)
             val version = parseVersion(result.output)
             if (result.exitCode == 0 && version != null) {
                 resolvedBinary = file
@@ -482,7 +482,7 @@ class NucleiManager(private val context: Context) {
             val destination = installBinary(extracted)
 
             onProgress(UpdateProgress(true, 94, "Memeriksa binary..."))
-            val verify = runShortCommand(listOf(destination.absolutePath, "-version"), 20)
+            val verify = runShortCommand(listOf(destination.absolutePath, "-version"), 5)
             val installedVersion = parseVersion(verify.output)
             if (verify.exitCode == 0 && installedVersion != null) {
                 resolvedBinary = destination
@@ -632,6 +632,9 @@ class NucleiManager(private val context: Context) {
         val home = NucleiPaths.ensure(appContext)
         val builder = ProcessBuilder(args)
         builder.directory(home)
+        // Jangan pernah mewariskan stdin pipe ke Nuclei: pipe terbuka membuat
+        // Nuclei menunggu input-read-timeout 3 menit sebelum memulai scan.
+        runCatching { builder.redirectInput(File("/dev/null")) }
         val env = builder.environment()
         env["HOME"] = home.absolutePath
         env["XDG_CONFIG_HOME"] = NucleiPaths.configDir(appContext).absolutePath

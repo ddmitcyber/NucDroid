@@ -88,7 +88,23 @@ object ScanStateHolder {
             merged.add(pending.removeFirst())
         }
         val capped = if (merged.size > MAX_TERMINAL_LINES) {
-            merged.subList(merged.size - MAX_TERMINAL_LINES, merged.size).toList()
+            // Buang baris log berulang (non-penting) lebih dulu supaya [INFO],
+            // [WAKTU], baris JSON temuan, dan ringkasan tidak ikut terbuang.
+            val overflow = merged.size - MAX_TERMINAL_LINES
+            var toDrop = overflow
+            val kept = ArrayList<TerminalLine>(MAX_TERMINAL_LINES)
+            for (line in merged) {
+                if (toDrop > 0 && !isImportantLine(line.text)) {
+                    toDrop--
+                    continue
+                }
+                kept.add(line)
+            }
+            if (kept.size > MAX_TERMINAL_LINES) {
+                kept.subList(kept.size - MAX_TERMINAL_LINES, kept.size).toList()
+            } else {
+                kept
+            }
         } else {
             merged
         }
@@ -97,6 +113,23 @@ object ScanStateHolder {
             lineCount = old.lineCount + incoming
         )
         lastFlushAt = System.currentTimeMillis()
+    }
+
+    private fun isImportantLine(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.startsWith("{")) return true
+        if (text.contains("[WAKTU]")) return true
+        val upper = trimmed.uppercase()
+        if (upper.startsWith("[INFO]") || upper.startsWith("[WARN]") ||
+            upper.startsWith("[ERROR]") || upper.startsWith("[STDERR]") ||
+            upper.startsWith("[SELESAI]") || upper.startsWith("[STOP]")
+        ) return true
+        val lower = trimmed.lowercase()
+        return lower.contains("templates loaded") ||
+            lower.contains("executing") ||
+            lower.contains("scan completed") ||
+            lower.contains("no templates provided") ||
+            lower.contains("http connections")
     }
 
     @Synchronized

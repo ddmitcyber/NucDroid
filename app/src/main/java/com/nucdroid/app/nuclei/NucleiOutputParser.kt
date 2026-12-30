@@ -30,17 +30,58 @@ object NucleiOutputParser {
         return ms.coerceAtLeast(0.0).toLong()
     }
 
+    /**
+     * Menerima JSON dengan spasi/BOM di awal dan berusaha menyelamatkan baris
+     * yang terpotong (mis. proses dihentikan saat baris belum lengkap).
+     */
     fun parseJsonObject(line: String): JSONObject? {
-        val trimmed = line.trim()
-        if (!trimmed.startsWith("{")) return null
-        return runCatching { JSONObject(trimmed) }.getOrNull()
+        var trimmed = line.trim().trimStart('\uFEFF').trim()
+        if (trimmed.isEmpty()) return null
+        val firstBrace = trimmed.indexOf('{')
+        if (firstBrace < 0) return null
+        if (firstBrace > 0) trimmed = trimmed.substring(firstBrace)
+        runCatching { JSONObject(trimmed) }.getOrNull()?.let { return it }
+        // Coba potong sampai '}' terakhir yang valid.
+        val lastBrace = trimmed.lastIndexOf('}')
+        if (lastBrace > 0 && lastBrace < trimmed.length - 1) {
+            runCatching { JSONObject(trimmed.substring(0, lastBrace + 1)) }.getOrNull()?.let { return it }
+        }
+        // Coba lengkapi kurung kurawal yang hilang karena terpotong.
+        val missing = missingClosingBraces(trimmed)
+        if (missing > 0) {
+            runCatching { JSONObject(trimmed + "}".repeat(missing)) }.getOrNull()?.let { return it }
+        }
+        return null
+    }
+
+    private fun missingClosingBraces(json: String): Int {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (ch in json) {
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (ch == '\\' && inString) {
+                escaped = true
+                continue
+            }
+            if (ch == '"') {
+                inString = !inString
+                continue
+            }
+            if (inString) continue
+            if (ch == '{') depth++
+            if (ch == '}') depth--
+        }
+        return depth.coerceAtLeast(0)
     }
 
     fun isValidJson(line: String): Boolean = parseJsonObject(line) != null
 
     fun parseFinding(line: String): ParsedFinding? {
         val trimmed = line.trim()
-        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null
         val obj = parseJsonObject(trimmed) ?: return null
 
         val templateId = obj.optString("template-id")

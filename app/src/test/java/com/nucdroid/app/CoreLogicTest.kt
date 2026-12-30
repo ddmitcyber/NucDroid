@@ -84,7 +84,7 @@ class CoreLogicTest {
         assertEquals(
             listOf(
                 "nuclei", "-u", "https://example.com", "-t", template.absolutePath,
-                "-jsonl", "-v", "-nc", "-duc", "-ni", "-timeout", "10", "-retries", "1"
+                "-jsonl", "-v", "-nc", "-duc", "-ni", "-no-stdin", "-timeout", "10", "-retries", "1"
             ),
             tokens
         )
@@ -453,6 +453,38 @@ class CoreLogicTest {
             echoServer.close()
             echoThread.join(1000)
         }
+    }
+
+
+    @Test
+    fun ensureRequiredFlagsStripsStatsAndKeepsJsonlDucNi() {
+        val command = "nuclei -u http://example.com -stats -sj -si 5 -t /tmp/x -jsonl"
+        val fixed = CommandValidator.ensureRequiredFlags(command)
+        val tokens = CommandValidator.tokenize(fixed)
+        assertFalse(tokens.contains("-stats"))
+        assertFalse(tokens.contains("-sj"))
+        assertFalse(tokens.contains("-si"))
+        assertFalse(tokens.contains("5"))
+        assertTrue(tokens.contains("-jsonl"))
+        assertTrue(tokens.contains("-nc"))
+        assertTrue(tokens.contains("-duc"))
+        assertTrue(tokens.contains("-ni"))
+        assertTrue(tokens.contains("-no-stdin"))
+    }
+
+    @Test
+    fun parserHandlesLeadingWhitespaceAndTruncatedJson() {
+        val spaced = "   {\"template-id\":\"tech-detect\",\"info\":{\"name\":\"Tech\",\"severity\":\"info\"},\"matched-at\":\"http://example.com\"}"
+        val parsed = NucleiOutputParser.parseJsonObject(spaced)
+        assertNotNull(parsed)
+        assertEquals("tech-detect", parsed!!.optString("template-id"))
+        assertNotNull(NucleiOutputParser.parseFinding(spaced))
+
+        // JSON terpotong (kurung kurawal penutup hilang) tetap diselamatkan.
+        val truncated = "{\"template-id\":\"xss\",\"info\":{\"name\":\"XSS\",\"severity\":\"high\"}"
+        val repaired = NucleiOutputParser.parseJsonObject(truncated)
+        assertNotNull(repaired)
+        assertEquals("xss", repaired!!.optString("template-id"))
     }
 
     private fun readHeader(input: InputStream): String {

@@ -33,7 +33,8 @@ data class RunOutcome(
     val exitCode: Int,
     val stopped: Boolean,
     val error: String? = null,
-    val lastStderr: String? = null
+    val lastStderr: String? = null,
+    val forcedStop: Boolean = false
 )
 
 data class TerminalLine(

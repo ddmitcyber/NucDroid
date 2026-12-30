@@ -36,6 +36,7 @@ object NucleiTestCommand {
         "-nc",
         "-duc",
         "-ni",
+        "-no-stdin",
         "-timeout",
         "10",
         "-retries",

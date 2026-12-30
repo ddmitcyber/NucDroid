@@ -31,12 +31,22 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+
+private class StdoutStats {
+    val total = AtomicInteger(0)
+    val brace = AtomicInteger(0)
+    val parsed = AtomicInteger(0)
+    val failed = AtomicInteger(0)
+    val firstFailedExample = AtomicReference<String?>(null)
+}
 
 class ScanService : Service() {
 
@@ -118,8 +128,7 @@ class ScanService : Service() {
         var dnsProxy: LocalDnsProxy? = null
         try {
             ScanStateHolder.start(command, prompt, isTest = false)
-            ScanStateHolder.appendLine("[WAKTU] Mulai: 0ms", "info")
-            android.util.Log.i("NucDroidTiming", "[WAKTU] Mulai: 0ms")
+            logWaktu("Tombol scan ditekan")
             ScanStateHolder.appendLine("[INFO] NucDroid memulai pemindaian...", "info")
             ScanStateHolder.appendLine("$ $command", "info")
             updateNotification("Memulai pemindaian...", ongoing = true)
@@ -168,30 +177,80 @@ class ScanService : Service() {
                 )
             }
             ScanStateHolder.appendLine("[INFO] Folder template: ${preferredPaths.joinToString(", ")}", "info")
-            logWaktu("Path template ditemukan")
+            logWaktu("Validasi target selesai")
 
-            // Jumlah template dari cache DataStore: tidak ada walk rekursif 14.955 file setiap scan.
-            var templateCount = withContext(Dispatchers.IO) { manager.cachedTemplateCount() }
+            val hasProxyFlag = runCatching {
+                CommandValidator.tokenize(executionCommand).any {
+                    it == "-proxy" || it == "-p" || it.startsWith("-proxy=")
+                }
+            }.getOrDefault(false)
+
+            var localProxyUrl: String? = null
+            if (useLocalDns && !hasProxyFlag) {
+                val proxy = LocalDnsProxy()
+                // Tunggu proxy lokal maksimal 5 detik; jika toggle OFF blok ini dilewati total.
+                val proxyPort = withTimeoutOrNull(5_000) {
+                    runInterruptible(Dispatchers.IO) { proxy.start() }
+                }
+                if (proxyPort != null) {
+                    dnsProxy = proxy
+                    localProxyUrl = "http://127.0.0.1:$proxyPort"
+                    ScanStateHolder.setProxyActive(true)
+                    ScanStateHolder.appendLine(
+                        "[INFO] Resolver DNS lokal AKTIF di 127.0.0.1:$proxyPort untuk koneksi HTTP/HTTPS.",
+                        "info"
+                    )
+                } else {
+                    proxy.close()
+                    ScanStateHolder.setProxyActive(false)
+                    ScanStateHolder.appendLine(
+                        "[WARN] Resolver DNS lokal gagal/melewati 5 detik. Scan memakai DNS sistem.",
+                        "info"
+                    )
+                }
+            } else if (hasProxyFlag) {
+                ScanStateHolder.setProxyActive(true)
+                ScanStateHolder.appendLine("[INFO] Proxy eksplisit pada perintah dipakai.", "info")
+            } else {
+                ScanStateHolder.setProxyActive(false)
+                ScanStateHolder.appendLine(
+                    "[INFO] Resolver DNS lokal NONAKTIF. Scan memakai DNS sistem (dilewati).",
+                    "info"
+                )
+            }
+            logWaktu("Resolver/proxy siap atau dilewati")
+
+            // Jumlah template dari cache DataStore; dibatasi 5 detik per tahap.
+            var templateCount = withTimeoutOrNull(5_000) {
+                runInterruptible(Dispatchers.IO) { manager.cachedTemplateCount() }
+            } ?: 0
             ScanStateHolder.appendLine("[INFO] Template (cache): $templateCount", "info")
-            logWaktu("Jumlah template dihitung")
 
             if (templateCount == 0) {
-                ScanStateHolder.appendLine("[INFO] Mengunduh template Nuclei...", "info")
-                updateNotification("Mengunduh template Nuclei...", ongoing = true)
-                val updateExit = withContext(Dispatchers.IO) {
-                    manager.updateTemplates({ line ->
-                        if (line.isNotBlank()) {
-                            val severity = NucleiOutputParser.severityOf(line)
-                            ScanStateHolder.appendLine(line, severity, isError = severity == "error")
-                        }
-                    }, useLocalDns)
+                ScanStateHolder.appendLine(
+                    "[WARN] Template belum tersedia. Cek/update template dibatasi 5 detik...",
+                    "info"
+                )
+                updateNotification("Memeriksa template Nuclei...", ongoing = true)
+                var updateExit: Int? = null
+                withTimeoutOrNull(5_000) {
+                    updateExit = runInterruptible(Dispatchers.IO) {
+                        manager.updateTemplates({ line ->
+                            if (line.isNotBlank()) {
+                                val severity = NucleiOutputParser.severityOf(line)
+                                ScanStateHolder.appendLine(line, severity, isError = severity == "error")
+                            }
+                        }, useLocalDns)
+                    }
                 }
-                templateCount = withContext(Dispatchers.IO) { manager.cachedTemplateCount() }
+                templateCount = withTimeoutOrNull(5_000) {
+                    runInterruptible(Dispatchers.IO) { manager.cachedTemplateCount() }
+                } ?: 0
                 ScanStateHolder.appendLine("[INFO] Template (cache): $templateCount", "info")
                 if (templateCount == 0) {
                     failEarly(
-                        "Template Nuclei belum tersedia. Unduhan template gagal (exit $updateExit). " +
-                            "Periksa koneksi internet lalu tekan Download / Update Template di tab Templates.",
+                        "Template Nuclei belum tersedia. Cek/update template melewati batas 5 detik " +
+                            "(exit ${updateExit ?: "timeout"}). Buka tab Templates lalu tekan Download / Update Template.",
                         updateExit
                     )
                     return
@@ -220,56 +279,31 @@ class ScanService : Service() {
                 )
                 ScanStateHolder.appendLine("[INFO] Folder template: ${preferredPaths.joinToString(", ")}", "info")
             }
+            logWaktu("Cek update selesai atau dilewati")
 
-            val estimatedCount = withContext(Dispatchers.IO) {
-                manager.templateCountForFolders(preferredPaths)
-            }
+            val estimatedCount = withTimeoutOrNull(5_000) {
+                runInterruptible(Dispatchers.IO) { manager.templateCountForFolders(preferredPaths) }
+            } ?: 0
             ScanStateHolder.appendLine(
                 "[INFO] Perkiraan jumlah file template di folder itu: $estimatedCount",
                 "info"
             )
 
-            val hasProxyFlag = runCatching {
-                CommandValidator.tokenize(executionCommand).any {
-                    it == "-proxy" || it == "-p" || it.startsWith("-proxy=")
-                }
-            }.getOrDefault(false)
-
-            if (useLocalDns && !hasProxyFlag) {
-                val proxy = LocalDnsProxy()
-                val proxyPort = proxy.start()
-                if (proxyPort != null) {
-                    dnsProxy = proxy
-                    executionCommand = "$executionCommand -proxy http://127.0.0.1:$proxyPort"
-                    ScanStateHolder.setProxyActive(true)
-                    ScanStateHolder.appendLine(
-                        "[INFO] Resolver DNS lokal AKTIF di 127.0.0.1:$proxyPort untuk koneksi HTTP/HTTPS.",
-                        "info"
-                    )
-                } else {
-                    proxy.close()
-                    ScanStateHolder.setProxyActive(false)
-                    ScanStateHolder.appendLine(
-                        "[WARN] Resolver DNS lokal gagal dimulai. Scan memakai DNS sistem.",
-                        "info"
-                    )
-                }
-            } else if (hasProxyFlag) {
-                ScanStateHolder.setProxyActive(true)
-                ScanStateHolder.appendLine("[INFO] Proxy eksplisit pada perintah dipakai.", "info")
-            } else {
-                ScanStateHolder.setProxyActive(false)
-                ScanStateHolder.appendLine(
-                    "[INFO] Resolver DNS lokal NONAKTIF. Scan memakai DNS sistem.",
-                    "info"
-                )
-            }
-
             // Pertahankan path template sempit yang sudah ditentukan di atas.
             executionCommand = CommandValidator.ensureTemplatePaths(executionCommand, preferredPaths)
+            if (localProxyUrl != null) {
+                executionCommand = "$executionCommand -proxy $localProxyUrl"
+            }
+            // Pastikan -jsonl, -nc, -duc, -ni ada dan -stats tidak ikut.
+            executionCommand = CommandValidator.ensureRequiredFlags(executionCommand)
             ScanStateHolder.setCommand(executionCommand)
             ScanStateHolder.appendLine("[INFO] Target final: ${CommandValidator.extractTarget(executionCommand)}", "info")
-            ScanStateHolder.appendLine("[INFO] Perintah: $executionCommand", "info")
+            ScanStateHolder.appendLine("[INFO] Perintah Nuclei lengkap: $executionCommand", "info")
+            ScanStateHolder.appendLine(
+                "[INFO] Argumen: ${CommandValidator.tokenize(executionCommand).drop(1).joinToString(" ")}",
+                "info"
+            )
+            logWaktu("Perintah Nuclei disusun")
 
             val verboseOutput = runCatching {
                 CommandValidator.tokenize(executionCommand).any { it == "-v" || it == "-verbose" }
@@ -286,22 +320,36 @@ class ScanService : Service() {
             val firstRequestError = AtomicReference<String?>(null)
             val sawIoTimeout = AtomicBoolean(false)
             val sawPortClosed = AtomicBoolean(false)
+            val stdoutStats = StdoutStats()
+            val requestLogCounter = AtomicInteger(0)
+            val scanCompletedLogged = AtomicBoolean(false)
             var lastNotifiedCount = 0
 
             val outcome = withContext(Dispatchers.IO) {
                 app.container.nucleiRunner.run(
                     command = executionCommand,
-                    onProcessStarted = { logWaktu("Proses Nuclei dimulai") },
+                    onProcessStarted = { logWaktu("Proses Nuclei dimulai (ProcessBuilder.start)") },
                     onProcessExit = { logWaktu("Proses Nuclei exit") },
                     onFirstLog = {
                         if (firstLogLogged.compareAndSet(false, true)) {
-                            logWaktu("Log pertama dari Nuclei")
+                            logWaktu("Baris pertama dari Nuclei")
                         }
                     },
                     onTemplatesLoaded = {
                         if (templatesLoadedLogged.compareAndSet(false, true)) {
-                            logWaktu("Template selesai dimuat / executing")
+                            logWaktu("Templates loaded / Executing diterima")
                         }
+                    },
+                    onScanCompleted = {
+                        if (scanCompletedLogged.compareAndSet(false, true)) {
+                            logWaktu("Scan completed diterima")
+                        }
+                    },
+                    onForcedStop = {
+                        ScanStateHolder.appendLine(
+                            "[WARN] Proses tidak exit setelah scan selesai, dihentikan paksa.",
+                            "info"
+                        )
                     },
                     onLine = { line, isStderr ->
                         handleLine(
@@ -317,6 +365,8 @@ class ScanService : Service() {
                             firstErrorLogged = firstErrorLogged,
                             sawIoTimeout = sawIoTimeout,
                             sawPortClosed = sawPortClosed,
+                            stdoutStats = stdoutStats,
+                            requestLogCounter = requestLogCounter,
                             onFirstJson = {
                                 if (firstJsonLogged.compareAndSet(false, true)) {
                                     logWaktu("Baris JSON pertama diterima")
@@ -336,15 +386,34 @@ class ScanService : Service() {
 
             val acceptedJson = jsonCount.get()
             val requestErrorCount = requestErrors.get()
-            ScanStateHolder.appendLine("[INFO] Exit code: ${outcome.exitCode}", "info")
+            val effectiveExit = if (outcome.forcedStop) 0 else outcome.exitCode
+            ScanStateHolder.appendLine("[INFO] Exit code: $effectiveExit", "info")
             ScanStateHolder.appendLine("[INFO] JSON diterima: $acceptedJson", "info")
             ScanStateHolder.appendLine("[INFO] Total error request: $requestErrorCount", "info")
-            if (outcome.lastStderr != null && outcome.exitCode != 0) {
+            ScanStateHolder.appendLine(
+                "[INFO] Statistik stdout: total_baris=${stdoutStats.total.get()}, " +
+                    "diawali_{=${stdoutStats.brace.get()}, JSON_berhasil=${stdoutStats.parsed.get()}, " +
+                    "JSON_gagal=${stdoutStats.failed.get()}",
+                "info"
+            )
+            stdoutStats.firstFailedExample.get()?.let { example ->
+                ScanStateHolder.appendLine(
+                    "[WARN] Contoh baris JSON gagal diparsing: ${example.take(300)}",
+                    "info"
+                )
+            }
+            if (requestLogCounter.get() > 0) {
+                ScanStateHolder.appendLine(
+                    "[INFO] Log request verbose diringkas: ${requestLogCounter.get()} baris",
+                    "info"
+                )
+            }
+            if (outcome.lastStderr != null && effectiveExit != 0) {
                 ScanStateHolder.appendLine("[STDERR] ${outcome.lastStderr}", "error", isError = true)
             }
 
             val stopped = outcome.stopped
-            val failedByExit = !stopped && outcome.exitCode != 0
+            val failedByExit = !stopped && effectiveExit != 0
             val phase = when {
                 stopped -> ScanPhase.CANCELLED
                 failedByExit -> ScanPhase.FAILED
@@ -390,7 +459,7 @@ class ScanService : Service() {
             logWaktu("Hasil tersimpan ke Room")
             val error = when {
                 stopped -> null
-                failedByExit -> outcome.error ?: "Nuclei keluar dengan kode ${outcome.exitCode}."
+                failedByExit -> outcome.error ?: "Nuclei keluar dengan kode $effectiveExit."
                 else -> saveError
             }
 
@@ -420,7 +489,7 @@ class ScanService : Service() {
                 phase = phase,
                 scanId = scanId,
                 findingCount = findings.size,
-                exitCode = outcome.exitCode,
+                exitCode = effectiveExit,
                 error = error,
                 warning = warning,
                 jsonCount = acceptedJson,
@@ -432,7 +501,7 @@ class ScanService : Service() {
 
             val notificationText = when {
                 stopped -> "Dibatalkan: ${findings.size} temuan"
-                failedByExit -> "Gagal: ${(error ?: "exit ${outcome.exitCode}").take(80)}"
+                failedByExit -> "Gagal: ${(error ?: "exit $effectiveExit").take(80)}"
                 warning != null -> "Selesai: 0 temuan, $requestErrorCount error request"
                 else -> "Selesai: ${findings.size} temuan ditemukan"
             }
@@ -461,8 +530,7 @@ class ScanService : Service() {
         }
         try {
             ScanStateHolder.start("", "Tes Koneksi", isTest = true)
-            ScanStateHolder.appendLine("[WAKTU] Mulai: 0ms", "info")
-            android.util.Log.i("NucDroidTiming", "[WAKTU] Mulai: 0ms")
+            logWaktu("Tombol scan ditekan")
             ScanStateHolder.appendLine("[INFO] NucDroid memulai Tes Koneksi...", "info")
             updateNotification("Menjalankan Tes Koneksi...", ongoing = true)
 
@@ -494,11 +562,14 @@ class ScanService : Service() {
             }
 
             // Cek path standar langsung; pencarian rekursif hanya bila file tidak ada.
-            val template = withContext(Dispatchers.IO) {
-                NucleiPaths.migrateLegacy(this@ScanService)
-                manager.findTechDetectTemplate()
+            val template = withTimeoutOrNull(5_000) {
+                runInterruptible(Dispatchers.IO) {
+                    NucleiPaths.migrateLegacy(this@ScanService)
+                    manager.findTechDetectTemplate()
+                }
             }
-            logWaktu("Path template ditemukan")
+            logWaktu("Validasi target selesai")
+            logWaktu("Resolver/proxy siap atau dilewati")
             if (template == null) {
                 val message = "Template tech-detect.yaml tidak ditemukan"
                 ScanStateHolder.appendLine("[ERROR] $message", "error", isError = true)
@@ -515,16 +586,19 @@ class ScanService : Service() {
                 return
             }
 
-            val templateCount = withContext(Dispatchers.IO) { manager.cachedTemplateCount() }
+            val templateCount = withTimeoutOrNull(5_000) {
+                runInterruptible(Dispatchers.IO) { manager.cachedTemplateCount() }
+            } ?: 0
             ScanStateHolder.appendLine("[INFO] Folder template: ${template.absolutePath}", "info")
             ScanStateHolder.appendLine("[INFO] Perkiraan jumlah file template di folder itu: 1", "info")
             ScanStateHolder.appendLine("[INFO] Template (cache): $templateCount", "info")
-            logWaktu("Jumlah template dihitung")
+            logWaktu("Cek update selesai atau dilewati")
 
-            val display = NucleiTestCommand.display(template)
+            val display = CommandValidator.ensureRequiredFlags(NucleiTestCommand.display(template))
             ScanStateHolder.setCommand(display)
             ScanStateHolder.appendLine("[INFO] Template: ${template.absolutePath}", "info")
-            ScanStateHolder.appendLine("[INFO] Perintah: $display", "info")
+            ScanStateHolder.appendLine("[INFO] Perintah Nuclei lengkap: $display", "info")
+            logWaktu("Perintah Nuclei disusun")
 
             val findings = Collections.synchronizedList(mutableListOf<ParsedFinding>())
             val jsonCount = AtomicInteger(0)
@@ -537,21 +611,35 @@ class ScanService : Service() {
             val firstRequestError = AtomicReference<String?>(null)
             val sawIoTimeout = AtomicBoolean(false)
             val sawPortClosed = AtomicBoolean(false)
+            val stdoutStats = StdoutStats()
+            val requestLogCounter = AtomicInteger(0)
+            val scanCompletedLogged = AtomicBoolean(false)
 
             val outcome = withContext(Dispatchers.IO) {
                 app.container.nucleiRunner.runTest(
                     template = template,
-                    onProcessStarted = { logWaktu("Proses Nuclei dimulai") },
+                    onProcessStarted = { logWaktu("Proses Nuclei dimulai (ProcessBuilder.start)") },
                     onProcessExit = { logWaktu("Proses Nuclei exit") },
                     onFirstLog = {
                         if (firstLogLogged.compareAndSet(false, true)) {
-                            logWaktu("Log pertama dari Nuclei")
+                            logWaktu("Baris pertama dari Nuclei")
                         }
                     },
                     onTemplatesLoaded = {
                         if (templatesLoadedLogged.compareAndSet(false, true)) {
-                            logWaktu("Template selesai dimuat / executing")
+                            logWaktu("Templates loaded / Executing diterima")
                         }
+                    },
+                    onScanCompleted = {
+                        if (scanCompletedLogged.compareAndSet(false, true)) {
+                            logWaktu("Scan completed diterima")
+                        }
+                    },
+                    onForcedStop = {
+                        ScanStateHolder.appendLine(
+                            "[WARN] Proses tidak exit setelah scan selesai, dihentikan paksa.",
+                            "info"
+                        )
                     },
                     onLine = { line, isStderr ->
                         handleLine(
@@ -567,6 +655,8 @@ class ScanService : Service() {
                             firstErrorLogged = firstErrorLogged,
                             sawIoTimeout = sawIoTimeout,
                             sawPortClosed = sawPortClosed,
+                            stdoutStats = stdoutStats,
+                            requestLogCounter = requestLogCounter,
                             onFirstJson = {
                                 if (firstJsonLogged.compareAndSet(false, true)) {
                                     logWaktu("Baris JSON pertama diterima")
@@ -580,18 +670,37 @@ class ScanService : Service() {
 
             val acceptedJson = jsonCount.get()
             val requestErrorCount = requestErrors.get()
-            ScanStateHolder.appendLine("[INFO] Exit code: ${outcome.exitCode}", "info")
+            val effectiveExit = if (outcome.forcedStop) 0 else outcome.exitCode
+            ScanStateHolder.appendLine("[INFO] Exit code: $effectiveExit", "info")
             ScanStateHolder.appendLine("[INFO] JSON diterima: $acceptedJson", "info")
             ScanStateHolder.appendLine("[INFO] Total error request: $requestErrorCount", "info")
+            ScanStateHolder.appendLine(
+                "[INFO] Statistik stdout: total_baris=${stdoutStats.total.get()}, " +
+                    "diawali_{=${stdoutStats.brace.get()}, JSON_berhasil=${stdoutStats.parsed.get()}, " +
+                    "JSON_gagal=${stdoutStats.failed.get()}",
+                "info"
+            )
+            stdoutStats.firstFailedExample.get()?.let { example ->
+                ScanStateHolder.appendLine(
+                    "[WARN] Contoh baris JSON gagal diparsing: ${example.take(300)}",
+                    "info"
+                )
+            }
+            if (requestLogCounter.get() > 0) {
+                ScanStateHolder.appendLine(
+                    "[INFO] Log request verbose diringkas: ${requestLogCounter.get()} baris",
+                    "info"
+                )
+            }
 
-            val success = !outcome.stopped && outcome.exitCode == 0 && acceptedJson >= 1
+            val success = !outcome.stopped && effectiveExit == 0 && acceptedJson >= 1
             val stderrDetail = outcome.lastStderr?.takeIf { it.isNotBlank() }
             val detail = when {
                 success -> null
                 outcome.stopped -> "Tes koneksi dibatalkan."
-                outcome.exitCode != 0 -> outcome.error
+                effectiveExit != 0 -> outcome.error
                     ?: stderrDetail
-                    ?: "Nuclei keluar dengan kode ${outcome.exitCode}."
+                    ?: "Nuclei keluar dengan kode $effectiveExit."
                 else -> buildString {
                     append("Nuclei tidak mengeluarkan JSON yang valid (0 temuan). ")
                     append("Periksa koneksi internet/DNS.")
@@ -628,7 +737,7 @@ class ScanService : Service() {
                     phase = ScanPhase.COMPLETED,
                     scanId = scanId,
                     findingCount = findings.size,
-                    exitCode = outcome.exitCode,
+                    exitCode = effectiveExit,
                     error = null,
                     jsonCount = acceptedJson,
                     lastStderr = outcome.lastStderr,
@@ -644,7 +753,7 @@ class ScanService : Service() {
                     phase = ScanPhase.FAILED,
                     scanId = scanId,
                     findingCount = findings.size,
-                    exitCode = outcome.exitCode,
+                    exitCode = effectiveExit,
                     error = message,
                     jsonCount = acceptedJson,
                     lastStderr = outcome.lastStderr,
@@ -687,11 +796,27 @@ class ScanService : Service() {
         firstErrorLogged: AtomicBoolean,
         sawIoTimeout: AtomicBoolean,
         sawPortClosed: AtomicBoolean,
+        stdoutStats: StdoutStats,
+        requestLogCounter: AtomicInteger,
         onFirstJson: () -> Unit,
         onFinding: (ParsedFinding) -> Unit
     ) {
         val trimmed = line.trim()
         if (trimmed.isEmpty()) return
+        if (!isStderr) stdoutStats.total.incrementAndGet()
+
+        // Baris verbose request berulang diringkas menjadi hitungan agar terminal
+        // tidak penuh dan baris penting/JSON tidak terbuang.
+        if (!isStderr && trimmed.contains("Sent HTTP request", ignoreCase = true)) {
+            val count = requestLogCounter.incrementAndGet()
+            if (count == 1 || count % 100 == 0) {
+                ScanStateHolder.appendLine(
+                    "[INFO] Log request diringkas: $count baris (contoh: ${trimmed.take(160)})",
+                    "info"
+                )
+            }
+            return
+        }
 
         if (trimmed.contains("Scan completed in", ignoreCase = true)) {
             NucleiOutputParser.parseNucleiDurationMs(trimmed)?.let { nucleiDurationMs.set(it) }
@@ -727,8 +852,10 @@ class ScanService : Service() {
         }
 
         if (trimmed.startsWith("{")) {
+            stdoutStats.brace.incrementAndGet()
             val obj = NucleiOutputParser.parseJsonObject(trimmed)
             if (obj != null) {
+                stdoutStats.parsed.incrementAndGet()
                 jsonCount.incrementAndGet()
                 if (jsonCount.get() == 1) onFirstJson()
                 ScanStateHolder.setJsonCount(jsonCount.get())
@@ -745,6 +872,15 @@ class ScanService : Service() {
                 } else {
                     ScanStateHolder.appendLine(line, "info")
                 }
+                return
+            } else {
+                // Jangan buang baris JSON yang gagal diparsing: catat dan tampilkan contohnya.
+                stdoutStats.failed.incrementAndGet()
+                stdoutStats.firstFailedExample.compareAndSet(null, trimmed.take(300))
+                ScanStateHolder.appendLine(
+                    "[WARN] Baris JSON gagal diparsing (total ${stdoutStats.failed.get()}): ${trimmed.take(300)}",
+                    "info"
+                )
                 return
             }
         }
@@ -768,7 +904,9 @@ class ScanService : Service() {
         val lower = line.lowercase()
         return lower.contains("templates loaded") ||
             lower.contains("executing") ||
+            lower.contains("targets loaded") ||
             lower.contains("scan completed") ||
+            lower.contains("http connections") ||
             lower.contains("no templates provided")
     }
 

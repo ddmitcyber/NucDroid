@@ -5,8 +5,9 @@ import com.nucdroid.app.data.NucleiSettings
 object CommandValidator {
 
     // -v sengaja tidak ditambahkan otomatis: hanya untuk Tes Koneksi / mode debug.
-    private val REQUIRED_FLAGS = listOf("-jsonl", "-nc", "-duc", "-ni")
-    private val STRIP_FLAGS = setOf("-silent")
+    private val REQUIRED_FLAGS = listOf("-jsonl", "-nc", "-duc", "-ni", "-no-stdin")
+    private val STRIP_FLAGS = setOf("-silent", "-stats", "-sj", "-stats-json", "-hps", "-http-stats")
+    private val STRIP_FLAG_WITH_VALUE = setOf("-si", "-stats-interval")
     private val TEMPLATE_FLAGS = setOf("-t", "-template", "-templates")
     private val FORBIDDEN_FLAGS = setOf("-update-templates", "-ut", "-version", "-h", "-help", "-o", "-output")
     private val FORBIDDEN_PATTERNS = listOf(";", "&&", "||", "|", "`", "$(", "$", ">", "<", "&", "\n", "\r", "\u0000")
@@ -103,11 +104,42 @@ object CommandValidator {
     }
 
     private fun normalizeTokens(tokens: List<String>): List<String> {
-        val output = tokens.filterNot { it.lowercase() in STRIP_FLAGS }.toMutableList()
+        val output = mutableListOf<String>()
+        var index = 0
+        while (index < tokens.size) {
+            val lower = tokens[index].lowercase()
+            when {
+                lower in STRIP_FLAGS -> index += 1
+                lower in STRIP_FLAG_WITH_VALUE -> {
+                    index += if (index + 1 < tokens.size && !tokens[index + 1].startsWith("-")) 2 else 1
+                }
+                else -> {
+                    output.add(tokens[index])
+                    index += 1
+                }
+            }
+        }
         REQUIRED_FLAGS.forEach { flag ->
             if (flag !in output) output.add(flag)
         }
         return output
+    }
+
+    /**
+     * Pengaman terakhir sebelum ProcessBuilder.start(): pastikan -jsonl, -nc,
+     * -duc, -ni, -no-stdin selalu ada dan flag -stats (yang menahan proses) dibuang.
+     * -no-stdin wajib: tanpa itu Nuclei mendeteksi stdin pipe terbuka sebagai input
+     * dan menunggu InputReadTimeout 3 menit (180 detik) sebelum scan dimulai.
+     */
+    fun ensureRequiredFlags(command: String): String {
+        val tokens = runCatching { tokenize(command) }.getOrNull() ?: return command
+        if (tokens.isEmpty() || tokens.first() != "nuclei") return command
+        return joinTokens(normalizeTokens(tokens))
+    }
+
+    fun ensureRequiredFlagArgs(tokens: List<String>): List<String> {
+        if (tokens.isEmpty() || tokens.first() != "nuclei") return tokens
+        return normalizeTokens(tokens)
     }
 
     private fun normalizeTargetTokens(tokens: List<String>): List<String> {
