@@ -750,15 +750,91 @@ class CoreLogicTest {
     }
 
     @Test
-    fun dastCrawlerFallsBackToGuessesWhenNoParametersFound() {
+    fun dastCrawlerFallsBackToVerifiedGuesses() {
         val fetcher = FakeDastFetcher(
-            mapOf("https://example.com/" to DastHttpResponse(200, "<html><body>Halo</body></html>", null))
+            mapOf(
+                "https://example.com/" to DastHttpResponse(200, "<html><body>Halo</body></html>", null),
+                "https://example.com/search.jsp?query=test" to DastHttpResponse(200, "<html>ok</html>", null)
+            ),
+            missingStatus = 404
         )
-        val result = DastCrawler.discover("https://example.com/", fetcher)
+        val logs = mutableListOf<String>()
+        val result = DastCrawler.discover("https://example.com/", fetcher) { logs.add(it) }
         assertTrue(result.usedFallback)
-        assertEquals(DastCrawler.GUESS_PATHS.size, result.urls.size)
+        assertEquals(listOf("https://example.com/search.jsp?query=test"), result.urls)
+        assertTrue(logs.any { it == "[DAST] Tebakan /search?q=test -> 404, dibuang" })
+        assertTrue(logs.any { it == "[DAST] Tebakan /search.jsp?query=test -> 200, dipakai" })
+        assertTrue(logs.any { it.startsWith("[DAST-CRAWL] Total halaman dikunjungi: 1") })
+        assertEquals(1 + DastCrawler.GUESS_PATHS.size, result.requestsMade)
+    }
+
+    @Test
+    fun dastCrawlerAllGuesses404UsesFirstThreeWithWarning() {
+        val fetcher = FakeDastFetcher(
+            mapOf("https://example.com/" to DastHttpResponse(200, "<html><body>Halo</body></html>", null)),
+            missingStatus = 404
+        )
+        val logs = mutableListOf<String>()
+        val result = DastCrawler.discover("https://example.com/", fetcher) { logs.add(it) }
+        assertTrue(result.usedFallback)
+        assertEquals(3, result.urls.size)
         assertEquals("https://example.com/search?q=test", result.urls.first())
-        assertEquals(1, result.requestsMade)
+        assertTrue(logs.any { it.contains("Target mungkin tidak punya halaman berparameter yang umum") })
+        assertTrue(logs.any { it.contains("Tebakan /search.jsp?query=test -> 404, dibuang") })
+    }
+
+    @Test
+    fun dastCrawlerParsesRobustFormsAndLogsDiagnostics() {
+        val html = """
+            <HTML><BODY>
+            <FORM ACTION=search.jsp>
+              <INPUT NAME=query>
+            </FORM>
+            <form action='../search.jsp' method='GET'>
+              <input type='hidden' name='lang' value='id'>
+              <input type='search' name='q'>
+            </form>
+            <form method="post" action="/submit.jsp"><input name="x"></form>
+            <form><input type="text" name="page"></form>
+            <a href="/logout.jsp">out</a>
+            <a href="/style.css">css</a>
+            <iframe src="/frame.jsp"></iframe>
+            <meta http-equiv="refresh" content="0; url=/promo.jsp?ref=1">
+            </BODY></HTML>
+        """.trimIndent()
+        val logs = mutableListOf<String>()
+        val fetcher = FakeDastFetcher(
+            mapOf("https://demo.testfire.net/app/index.jsp" to DastHttpResponse(200, html, null)),
+            missingStatus = 404
+        )
+        val result = DastCrawler.discover("https://demo.testfire.net/app/index.jsp", fetcher) { logs.add(it) }
+        assertFalse(result.usedFallback)
+        assertTrue(result.urls.contains("https://demo.testfire.net/app/search.jsp?query=test"))
+        assertTrue(result.urls.contains("https://demo.testfire.net/search.jsp?lang=id&q=test"))
+        assertTrue(result.urls.contains("https://demo.testfire.net/app/index.jsp?page=test"))
+        assertTrue(result.urls.contains("https://demo.testfire.net/promo.jsp?ref=1"))
+        assertEquals(1, result.skippedPostForms)
+        assertTrue(logs.any {
+            it.startsWith(
+                "[DAST-CRAWL] GET https://demo.testfire.net/app/index.jsp -> status 200, " +
+                    "final URL https://demo.testfire.net/app/index.jsp, ukuran HTML"
+            )
+        })
+        assertTrue(logs.any { it.contains("link ditemukan") && it.contains("form ditemukan 4") })
+        assertTrue(logs.any { it.startsWith("[DAST-CRAWL] Total halaman dikunjungi:") })
+    }
+
+    @Test
+    fun dastCrawlerLogsFetchErrorsInsteadOfSilentFallback() {
+        val logs = mutableListOf<String>()
+        val fetcher = object : DastHttpFetcher {
+            override fun fetch(url: String): DastHttpResponse =
+                DastHttpResponse(0, "", null, error = "Connection refused")
+        }
+        val result = DastCrawler.discover("https://down.example/", fetcher) { logs.add(it) }
+        assertTrue(result.usedFallback)
+        assertTrue(logs.any { it.contains("GAGAL: Connection refused") })
+        assertTrue(logs.any { it.startsWith("[DAST] Crawler tidak menemukan parameter") })
     }
 
     @Test
@@ -773,17 +849,20 @@ class CoreLogicTest {
     }
 
     @Test
-    fun dastCrawlerNeverExceedsSixRequests() {
-        val links = (1..10).joinToString("") { "<a href=\"/page$it.jsp\">p</a>" }
+    fun dastCrawlerVisitsAtMostTenChildrenAndTotalRequestsMax25() {
+        val links = (1..30).joinToString("") { "<a href=\"/page$it.jsp\">p</a>" }
         val pages = mutableMapOf<String, DastHttpResponse>()
         pages["https://example.com/"] = DastHttpResponse(200, "<html>$links</html>", null)
-        (1..10).forEach { i ->
+        (1..30).forEach { i ->
             pages["https://example.com/page$i.jsp"] = DastHttpResponse(200, "<html>ok</html>", null)
         }
-        val fetcher = FakeDastFetcher(pages)
+        val fetcher = FakeDastFetcher(pages, missingStatus = 404)
         val result = DastCrawler.discover("https://example.com/", fetcher)
-        assertEquals(6, result.requestsMade)
-        assertTrue(fetcher.requested.size <= 6)
+        assertEquals(DastCrawler.MAX_REQUESTS, result.requestsMade)
+        assertEquals(11, result.visitedPages)
+        assertEquals(25, fetcher.requested.size)
+        assertTrue(fetcher.requested.contains("https://example.com/page10.jsp"))
+        assertFalse(fetcher.requested.contains("https://example.com/page11.jsp"))
         assertTrue(result.usedFallback)
     }
 
@@ -823,12 +902,13 @@ class CoreLogicTest {
     }
 
     private class FakeDastFetcher(
-        private val pages: Map<String, DastHttpResponse>
+        private val pages: Map<String, DastHttpResponse>,
+        private val missingStatus: Int? = null
     ) : DastHttpFetcher {
         val requested = mutableListOf<String>()
         override fun fetch(url: String): DastHttpResponse? {
             requested.add(url)
-            return pages[url]
+            return pages[url] ?: missingStatus?.let { DastHttpResponse(it, "", null) }
         }
     }
 

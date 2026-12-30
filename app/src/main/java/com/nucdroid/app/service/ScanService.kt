@@ -356,7 +356,8 @@ class ScanService : Service() {
                     val discovery = withContext(Dispatchers.IO) {
                         DastCrawler.discover(
                             effectiveTarget,
-                            localProxyUrl?.let { OkHttpDastFetcher(it) }
+                            localProxyUrl?.let { OkHttpDastFetcher(it) },
+                            onLog = { line -> ScanStateHolder.appendLine(line, "info") }
                         )
                     }
                     if (discovery.alreadyParameterized) {
@@ -366,19 +367,13 @@ class ScanService : Service() {
                         )
                     } else {
                         ScanStateHolder.appendLine(
-                            "[DAST] Crawler memeriksa ${discovery.requestsMade} request.",
+                            "[DAST] Total request crawler/verifikasi: ${discovery.requestsMade}.",
                             "info"
                         )
                         ScanStateHolder.appendLine(
                             "[DAST] Form POST dilewati: ${discovery.skippedPostForms} (hanya URL GET yang dikirim ke Nuclei).",
                             "info"
                         )
-                        if (discovery.usedFallback) {
-                            ScanStateHolder.appendLine(
-                                "[DAST] Crawler tidak menemukan parameter, memakai daftar tebakan umum.",
-                                "info"
-                            )
-                        }
                     }
                     ScanStateHolder.appendLine(
                         "[DAST] URL berparameter ditemukan: ${discovery.urls.size}",

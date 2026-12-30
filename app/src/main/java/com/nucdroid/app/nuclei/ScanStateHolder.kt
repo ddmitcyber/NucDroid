@@ -126,7 +126,7 @@ object ScanStateHolder {
             upper.startsWith("[ERROR]") || upper.startsWith("[ERR]") ||
             upper.startsWith("[STDERR]") || upper.startsWith("[FTL]") ||
             upper.startsWith("[SELESAI]") || upper.startsWith("[STOP]") ||
-            upper.startsWith("[DAST]")
+            upper.startsWith("[DAST]") || upper.startsWith("[DAST-CRAWL]")
         ) return true
         val lower = trimmed.lowercase()
         return lower.contains("templates loaded") ||
