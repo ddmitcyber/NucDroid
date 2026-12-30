@@ -15,12 +15,14 @@ data class NucleiSettings(
     val timeout: Int = 10,
     val retries: Int = 1,
     val proxy: String = "",
-    val headers: String = ""
+    val headers: String = "",
+    val useLocalDns: Boolean = false
 )
 
 data class AppSettings(
     val ai: AiSettings = AiSettings(),
-    val nuclei: NucleiSettings = NucleiSettings()
+    val nuclei: NucleiSettings = NucleiSettings(),
+    val loadingAnimation: Boolean = true
 )
 
 data class ScanDraft(

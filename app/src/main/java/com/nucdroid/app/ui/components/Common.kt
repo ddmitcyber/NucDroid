@@ -1,5 +1,10 @@
 package com.nucdroid.app.ui.components
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +46,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +77,7 @@ import com.nucdroid.app.ui.theme.TextPrimary
 import com.nucdroid.app.ui.theme.TextSecondary
 import com.nucdroid.app.ui.theme.riskColor
 import com.nucdroid.app.ui.theme.severityColor
+import kotlinx.coroutines.delay
 
 @Composable
 fun ScreenHeader(
@@ -429,12 +440,14 @@ fun neonTextFieldColors() = OutlinedTextFieldDefaults.colors(
 fun TerminalView(
     lines: List<TerminalLine>,
     running: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    animationsEnabled: Boolean = true
 ) {
     val listState = rememberLazyListState()
-    LaunchedEffect(lines.size) {
+    LaunchedEffect(lines.size, running) {
         if (lines.isNotEmpty()) {
-            listState.scrollToItem(lines.lastIndex)
+            val target = if (running && animationsEnabled) lines.size else lines.lastIndex
+            listState.scrollToItem(target)
         }
     }
 
@@ -508,23 +521,82 @@ fun TerminalView(
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                items(items = lines, key = { it.id }) { line ->
+                itemsIndexed(items = lines, key = { _, item -> item.id }) { index, line ->
                     val color = when {
                         line.isError -> CriticalRed
                         line.severity != null -> severityColor(line.severity)
                         else -> NeonGreenBright
                     }
-                    Text(
-                        text = line.text,
-                        color = color,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp
-                    )
+                    if (index == lines.lastIndex && running && animationsEnabled) {
+                        TypewriterLine(line = line, color = color)
+                    } else {
+                        Text(
+                            text = line.text,
+                            color = color,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
+                if (running && animationsEnabled) {
+                    item(key = "terminal-cursor") {
+                        BlinkingCursor()
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun TypewriterLine(
+    line: TerminalLine,
+    color: Color
+) {
+    var visibleChars by remember(line.id) { mutableIntStateOf(0) }
+    LaunchedEffect(line.id) {
+        val total = line.text.length
+        if (total > 400) {
+            visibleChars = total
+            return@LaunchedEffect
+        }
+        visibleChars = 0
+        val durationMs = (total * 6).coerceIn(100, 420)
+        val stepDelay = (durationMs / total.coerceAtLeast(1)).coerceAtLeast(1).toLong()
+        for (index in 1..total) {
+            visibleChars = index
+            delay(stepDelay)
+        }
+    }
+    Text(
+        text = line.text.take(visibleChars),
+        color = color,
+        fontFamily = FontFamily.Monospace,
+        fontSize = 11.sp,
+        lineHeight = 15.sp
+    )
+}
+
+@Composable
+private fun BlinkingCursor() {
+    val transition = rememberInfiniteTransition(label = "terminal-cursor")
+    val alpha by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(480),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "terminal-cursor-alpha"
+    )
+    Text(
+        text = "▋",
+        color = NeonGreen.copy(alpha = alpha),
+        fontFamily = FontFamily.Monospace,
+        fontSize = 12.sp,
+        lineHeight = 14.sp
+    )
 }
 
 @Composable

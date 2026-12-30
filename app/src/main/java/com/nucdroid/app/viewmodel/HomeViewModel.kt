@@ -40,7 +40,7 @@ data class HomeUiState(
     val update: UpdateProgress = UpdateProgress(),
     val pending: PendingScan? = null,
     val manualTarget: String = "",
-    val manualFlags: String = "-tags xss,sqli -severity high,critical -rl 50 -c 25",
+    val manualFlags: String = "-tags tech,misconfig,exposure -severity info,low,medium,high,critical -rl 50 -c 25 -timeout 10",
     val manualPreview: String = ""
 )
 
@@ -49,6 +49,7 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
     private val _ui = MutableStateFlow(HomeUiState())
     val ui: StateFlow<HomeUiState> = _ui.asStateFlow()
     val scanState = ScanStateHolder.state
+    val settings = container.settingsStore.settings
 
     init {
         refreshStatus()
@@ -286,7 +287,36 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
 
     fun stopScan() {
         ScanService.stop(container.appContext)
-        _ui.update { it.copy(info = "Menghentikan pemindaian...") }
+        _ui.update { it.copy(info = "Membatalkan pemindaian...") }
+    }
+
+    /** Preset "Cepat (Tes)": tags tech/misconfig/exposure dengan semua severity. */
+    fun applyQuickTestPreset() {
+        _ui.update {
+            it.copy(
+                manualFlags = QUICK_TEST_FLAGS,
+                error = null,
+                info = "Preset Cepat (Tes) diterapkan."
+            )
+        }
+        refreshManualPreview()
+    }
+
+    fun runConnectionTest() {
+        if (scanState.value.running) return
+        if (!_ui.value.status.ready) {
+            _ui.update {
+                it.copy(error = "Nuclei belum siap. Unduh Nuclei atau periksa binary terlebih dahulu.")
+            }
+            return
+        }
+        ScanService.startTest(container.appContext)
+        _ui.update {
+            it.copy(
+                error = null,
+                info = "Tes Koneksi dijalankan ke https://example.com memakai tech-detect.yaml."
+            )
+        }
     }
 
     fun downloadNuclei() {
@@ -339,14 +369,14 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             var lastLine = "Memperbarui templates..."
             val exit = withContext(Dispatchers.IO) {
-                container.nucleiManager.updateTemplates { line ->
+                container.nucleiManager.updateTemplates({ line ->
                     if (line.isNotBlank()) {
                         lastLine = line.take(140)
                         _ui.update {
                             it.copy(update = UpdateProgress(true, -1, lastLine))
                         }
                     }
-                }
+                }, container.settingsStore.settings.value.nuclei.useLocalDns)
             }
             val status = withContext(Dispatchers.IO) { container.nucleiManager.getStatus() }
             if (exit == 0) {
@@ -369,5 +399,10 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
                 }
             }
         }
+    }
+
+    companion object {
+        const val QUICK_TEST_FLAGS =
+            "-tags tech,misconfig,exposure -severity info,low,medium,high,critical -rl 50 -c 25 -timeout 10"
     }
 }

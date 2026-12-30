@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
@@ -67,6 +68,7 @@ import com.nucdroid.app.ui.components.NeonOutlineButton
 import com.nucdroid.app.ui.components.NeonProgressBar
 import com.nucdroid.app.ui.components.PromptChip
 import com.nucdroid.app.ui.components.RiskBadge
+import com.nucdroid.app.ui.components.ScanAnimationCard
 import com.nucdroid.app.ui.components.ScreenHeader
 import com.nucdroid.app.ui.components.SectionLabel
 import com.nucdroid.app.ui.components.StatusBadge
@@ -76,6 +78,7 @@ import com.nucdroid.app.ui.formatDuration
 import com.nucdroid.app.ui.theme.BorderGreen
 import com.nucdroid.app.ui.theme.CriticalRed
 import com.nucdroid.app.ui.theme.HighOrange
+import com.nucdroid.app.ui.theme.MediumYellow
 import com.nucdroid.app.ui.theme.NeonGreen
 import com.nucdroid.app.ui.theme.NeonTeal
 import com.nucdroid.app.ui.theme.SurfaceDark
@@ -89,12 +92,13 @@ import com.nucdroid.app.viewmodel.NucDroidViewModelFactory
 import com.nucdroid.app.viewmodel.PendingScan
 
 private val EXAMPLE_PROMPTS = listOf(
+    "Cepat (Tes)" to "scan https://example.com cepat tes tags tech misconfig exposure semua severity rate 50 concurrency 25 timeout 10",
     "XSS" to "scan https://example.com cari xss severity high critical",
     "SQLi" to "scan https://example.com cari sqli severity high critical",
     "CVE" to "scan https://example.com cek kerentanan CVE terbaru severity high critical",
     "Exposed Files" to "scan https://example.com cari exposed files dan sensitive files severity medium high critical",
     "Takeover" to "scan https://example.com cek subdomain takeover severity high critical",
-    "Full Scan" to "scan https://example.com lakukan full scan semua kategori severity medium high critical dengan rate cepat"
+    "Full Scan" to "scan https://example.com lakukan full scan semua kategori semua severity info low medium high critical dengan rate cepat"
 )
 
 @Composable
@@ -105,6 +109,8 @@ fun HomeScreen(
     val viewModel: HomeViewModel = viewModel(factory = factory)
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val scan by viewModel.scanState.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val animationsEnabled = settings.loadingAnimation
     var mode by rememberSaveable { mutableStateOf("ai") }
 
     Column(
@@ -122,10 +128,12 @@ fun HomeScreen(
 
         NucleiStatusCard(
             ui = ui,
+            scan = scan,
             scanRunning = scan.running,
             onRefresh = viewModel::refreshStatus,
             onDownload = viewModel::downloadNuclei,
-            onUpdateTemplates = viewModel::updateTemplates
+            onUpdateTemplates = viewModel::updateTemplates,
+            onTestConnection = viewModel::runConnectionTest
         )
 
         if (ui.update.active || ui.update.message.isNotBlank()) {
@@ -160,9 +168,23 @@ fun HomeScreen(
             )
         }
 
+        if (scan.phase != ScanPhase.IDLE) {
+            Spacer(Modifier.height(14.dp))
+            SectionLabel("Status Pemindaian")
+            ScanAnimationCard(
+                scan = scan,
+                animationsEnabled = animationsEnabled,
+                onCancel = viewModel::stopScan
+            )
+        }
+
         Spacer(Modifier.height(16.dp))
         SectionLabel("Terminal Realtime")
-        TerminalView(lines = scan.terminalLines, running = scan.running)
+        TerminalView(
+            lines = scan.terminalLines,
+            running = scan.running,
+            animationsEnabled = animationsEnabled
+        )
 
         if (scan.finishedAt != null && !scan.running && scan.phase != ScanPhase.IDLE) {
             Spacer(Modifier.height(12.dp))
@@ -185,10 +207,12 @@ fun HomeScreen(
 @Composable
 private fun NucleiStatusCard(
     ui: HomeUiState,
+    scan: ScanState,
     scanRunning: Boolean,
     onRefresh: () -> Unit,
     onDownload: () -> Unit,
-    onUpdateTemplates: () -> Unit
+    onUpdateTemplates: () -> Unit,
+    onTestConnection: () -> Unit
 ) {
     val status = ui.status
     val statusColor = when {
@@ -326,6 +350,16 @@ private fun NucleiStatusCard(
                 loading = updatingTemplates
             )
         }
+        Spacer(Modifier.height(8.dp))
+        NeonOutlineButton(
+            text = if (scanRunning && scan.isTest) "TES KONEKSI BERJALAN..." else "TES KONEKSI",
+            onClick = onTestConnection,
+            modifier = Modifier.fillMaxWidth(),
+            enabled = status.ready && !ui.update.active && !scanRunning,
+            loading = scanRunning && scan.isTest,
+            icon = Icons.Default.NetworkCheck,
+            tint = NeonTeal
+        )
     }
 }
 
@@ -611,6 +645,40 @@ private fun ManualSection(
     )
 
     Spacer(Modifier.height(10.dp))
+    SectionLabel("Preset Cepat")
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        PromptChip(text = "Cepat (Tes)", onClick = viewModel::applyQuickTestPreset)
+        PromptChip(
+            text = "XSS + SQLi",
+            onClick = {
+                viewModel.onManualFlagsChange(
+                    "-tags xss,sqli -severity info,low,medium,high,critical -rl 50 -c 25 -timeout 10"
+                )
+            }
+        )
+        PromptChip(
+            text = "Stealth",
+            onClick = {
+                viewModel.onManualFlagsChange(
+                    "-tags cve,xss,sqli,exposure -severity info,low,medium,high,critical -rl 10 -c 10 -timeout 10"
+                )
+            }
+        )
+        PromptChip(
+            text = "Agresif",
+            onClick = {
+                viewModel.onManualFlagsChange(
+                    "-tags cve,xss,sqli,exposure,misconfig,takeover,default-login -severity info,low,medium,high,critical -rl 150 -c 50 -timeout 10"
+                )
+            }
+        )
+    }
+
+    Spacer(Modifier.height(10.dp))
     SectionLabel("Flag Nuclei")
     OutlinedTextField(
         value = ui.manualFlags,
@@ -629,7 +697,7 @@ private fun ManualSection(
     )
     Spacer(Modifier.height(6.dp))
     Text(
-        text = "Tulis flag tanpa kata nuclei. Target otomatis ditambahkan sebagai -u. Flag -jsonl -silent -nc -duc dan default dari Settings ditambahkan otomatis.",
+        text = "Tulis flag tanpa kata nuclei. Target otomatis ditambahkan sebagai -u (default http:// bila tanpa skema). Flag -jsonl -v -nc -duc dan default dari Settings ditambahkan otomatis.",
         style = MaterialTheme.typography.bodySmall,
         color = TextMuted,
         lineHeight = 17.sp
@@ -781,16 +849,40 @@ private fun ScanSummaryCard(
     scan: ScanState,
     onOpenResults: () -> Unit
 ) {
-    val color = when (scan.phase) {
-        ScanPhase.COMPLETED -> NeonGreen
-        ScanPhase.STOPPED -> HighOrange
+    val isTest = scan.isTest
+    val warning = scan.warning
+    val color = when {
+        isTest && scan.testSucceeded == true -> NeonGreen
+        isTest && scan.testSucceeded == false -> CriticalRed
+        scan.phase == ScanPhase.COMPLETED && warning != null -> MediumYellow
+        scan.phase == ScanPhase.COMPLETED -> NeonGreen
+        scan.phase == ScanPhase.CANCELLED -> HighOrange
         else -> CriticalRed
     }
-    val title = when (scan.phase) {
-        ScanPhase.COMPLETED -> "Pemindaian Selesai"
-        ScanPhase.STOPPED -> "Pemindaian Dihentikan"
+    val title = when {
+        isTest && scan.testSucceeded == true -> "TES BERHASIL"
+        isTest && scan.testSucceeded == false -> "TES GAGAL"
+        scan.phase == ScanPhase.COMPLETED && warning != null -> "0 Temuan, Ada Error Request"
+        scan.phase == ScanPhase.COMPLETED -> "Pemindaian Selesai"
+        scan.phase == ScanPhase.CANCELLED -> "Pemindaian Dibatalkan"
         else -> "Pemindaian Gagal"
     }
+    val badge = when {
+        isTest && scan.testSucceeded == true -> "OK"
+        isTest && scan.testSucceeded == false -> "FAILED"
+        scan.phase == ScanPhase.COMPLETED && warning != null -> "WARNING"
+        else -> scan.phase.name
+    }
+    val message = when {
+        isTest && scan.testSucceeded == true ->
+            "TES BERHASIL: Nuclei, DNS, internet, dan parser normal."
+        isTest && scan.testSucceeded == false ->
+            "TES GAGAL: ${scan.error ?: "cek terminal untuk error asli dari Nuclei."}"
+        warning != null -> warning
+        scan.error != null -> scan.error
+        else -> null
+    }
+
     NeonCard(borderColor = color.copy(alpha = 0.55f)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
@@ -800,24 +892,32 @@ private fun ScanSummaryCard(
                     color = color
                 )
                 Text(
-                    text = "${scan.findingCount} temuan  •  ${formatDuration(scan.startedAt, scan.finishedAt)}",
+                    text = "${scan.findingCount} temuan  •  ${formatDuration(scan.startedAt, scan.finishedAt)}  •  exit ${scan.exitCode ?: "?"}  •  ${scan.jsonCount} JSON",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
             }
             StatusBadge(
-                text = scan.phase.name,
+                text = badge,
                 color = color,
                 showDot = false
             )
         }
-        if (scan.error != null) {
+        if (message != null) {
             Spacer(Modifier.height(8.dp))
-            Text(
-                text = scan.error,
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFFFB4AB)
-            )
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = color.copy(alpha = 0.10f),
+                border = BorderStroke(1.dp, color.copy(alpha = 0.45f))
+            ) {
+                Text(
+                    text = message,
+                    modifier = Modifier.padding(10.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (color == CriticalRed) Color(0xFFFFB4AB) else color,
+                    lineHeight = 17.sp
+                )
+            }
         }
         Spacer(Modifier.height(12.dp))
         NeonButton(

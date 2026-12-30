@@ -163,7 +163,8 @@ private fun HistoryCard(
 ) {
     val statusColor = when (scan.status.uppercase()) {
         "COMPLETED" -> NeonGreen
-        "STOPPED" -> HighOrange
+        "WARNING" -> HighOrange
+        "STOPPED", "CANCELLED" -> HighOrange
         "FAILED" -> CriticalRed
         else -> TextMuted
     }

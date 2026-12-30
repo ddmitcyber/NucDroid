@@ -3,50 +3,159 @@ package com.nucdroid.app.nuclei
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.ArrayDeque
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
+/**
+ * Menyimpan state scan yang dipakai bersama antara foreground service dan UI.
+ *
+ * Baris terminal dikumpulkan lalu di-flush maksimal setiap 80ms supaya mode -v
+ * (yang menghasilkan ribuan baris log) tidak memicu recomposition per baris.
+ */
 object ScanStateHolder {
 
-    private const val MAX_TERMINAL_LINES = 2500
+    private const val MAX_TERMINAL_LINES = 2000
+    private const val FLUSH_INTERVAL_MS = 80L
+
     private val lineIds = AtomicLong(1L)
+    private val lock = Any()
     private val _state = MutableStateFlow(ScanState())
     val state: StateFlow<ScanState> = _state.asStateFlow()
 
-    @Synchronized
-    fun start(command: String, prompt: String) {
-        _state.value = ScanState(
-            phase = ScanPhase.RUNNING,
-            running = true,
-            command = command,
-            prompt = prompt,
-            terminalLines = emptyList(),
-            startedAt = System.currentTimeMillis()
-        )
-    }
+    private val pending = ArrayDeque<TerminalLine>()
+    private val scheduler: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "nucdroid-terminal-flush").apply { isDaemon = true }
+        }
+    private var lastFlushAt = 0L
+    private var flushScheduled = false
 
     @Synchronized
+    fun start(command: String, prompt: String, isTest: Boolean = false) {
+        synchronized(lock) {
+            pending.clear()
+            lastFlushAt = 0L
+            flushScheduled = false
+            _state.value = ScanState(
+                phase = ScanPhase.RUNNING,
+                running = true,
+                isTest = isTest,
+                command = command,
+                prompt = prompt,
+                terminalLines = emptyList(),
+                lineCount = 0,
+                startedAt = System.currentTimeMillis()
+            )
+        }
+    }
+
     fun appendLine(text: String, severity: String? = null, isError: Boolean = false) {
-        val old = _state.value
         val line = TerminalLine(
             id = lineIds.getAndIncrement(),
             text = text,
             severity = severity,
             isError = isError
         )
-        val lines = (old.terminalLines + line).let {
-            if (it.size > MAX_TERMINAL_LINES) it.takeLast(MAX_TERMINAL_LINES) else it
+        synchronized(lock) {
+            pending.addLast(line)
+            val now = System.currentTimeMillis()
+            if (now - lastFlushAt >= FLUSH_INTERVAL_MS) {
+                flushLocked()
+            } else if (!flushScheduled) {
+                flushScheduled = true
+                scheduler.schedule(
+                    {
+                        synchronized(lock) { flushLocked() }
+                    },
+                    FLUSH_INTERVAL_MS,
+                    TimeUnit.MILLISECONDS
+                )
+            }
         }
-        _state.value = old.copy(terminalLines = lines)
+    }
+
+    private fun flushLocked() {
+        flushScheduled = false
+        if (pending.isEmpty()) return
+        val old = _state.value
+        val incoming = pending.size
+        val merged = ArrayList<TerminalLine>(old.terminalLines.size + incoming)
+        merged.addAll(old.terminalLines)
+        while (pending.isNotEmpty()) {
+            merged.add(pending.removeFirst())
+        }
+        val capped = if (merged.size > MAX_TERMINAL_LINES) {
+            merged.subList(merged.size - MAX_TERMINAL_LINES, merged.size).toList()
+        } else {
+            merged
+        }
+        _state.value = old.copy(
+            terminalLines = capped,
+            lineCount = old.lineCount + incoming
+        )
+        lastFlushAt = System.currentTimeMillis()
     }
 
     @Synchronized
     fun setCommand(command: String) {
-        _state.value = _state.value.copy(command = command)
+        synchronized(lock) {
+            flushLocked()
+            _state.value = _state.value.copy(command = command)
+        }
     }
 
     @Synchronized
     fun setFindingCount(count: Int) {
-        _state.value = _state.value.copy(findingCount = count)
+        synchronized(lock) {
+            flushLocked()
+            _state.value = _state.value.copy(findingCount = count)
+        }
+    }
+
+    @Synchronized
+    fun setLastFinding(templateName: String) {
+        synchronized(lock) {
+            flushLocked()
+            _state.value = _state.value.copy(
+                lastFindingName = templateName,
+                lastFindingAt = System.currentTimeMillis()
+            )
+        }
+    }
+
+    @Synchronized
+    fun setJsonCount(count: Int) {
+        synchronized(lock) {
+            _state.value = _state.value.copy(jsonCount = count)
+        }
+    }
+
+    @Synchronized
+    fun setProxyActive(active: Boolean) {
+        synchronized(lock) {
+            _state.value = _state.value.copy(proxyActive = active)
+        }
+    }
+
+    @Synchronized
+    fun setLastStderr(line: String) {
+        synchronized(lock) {
+            _state.value = _state.value.copy(lastStderr = line)
+        }
+    }
+
+    @Synchronized
+    fun noteRequestError() {
+        synchronized(lock) {
+            val old = _state.value
+            _state.value = old.copy(
+                hasRequestErrors = true,
+                requestErrorCount = old.requestErrorCount + 1
+            )
+        }
     }
 
     @Synchronized
@@ -55,34 +164,53 @@ object ScanStateHolder {
         scanId: Long?,
         findingCount: Int,
         exitCode: Int?,
-        error: String?
+        error: String?,
+        warning: String? = null,
+        jsonCount: Int? = null,
+        lastStderr: String? = null,
+        testSucceeded: Boolean? = null,
+        hasRequestErrors: Boolean = false,
+        requestErrorCount: Int = 0
     ) {
-        _state.value = _state.value.copy(
-            phase = phase,
-            running = false,
-            scanId = scanId,
-            findingCount = findingCount,
-            exitCode = exitCode,
-            error = error,
-            finishedAt = System.currentTimeMillis()
-        )
+        synchronized(lock) {
+            flushLocked()
+            val old = _state.value
+            _state.value = old.copy(
+                phase = phase,
+                running = false,
+                scanId = scanId,
+                findingCount = findingCount,
+                exitCode = exitCode,
+                error = error,
+                warning = warning,
+                jsonCount = jsonCount ?: old.jsonCount,
+                lastStderr = lastStderr ?: old.lastStderr,
+                testSucceeded = testSucceeded,
+                hasRequestErrors = hasRequestErrors,
+                requestErrorCount = requestErrorCount,
+                finishedAt = System.currentTimeMillis()
+            )
+        }
     }
 
     @Synchronized
     fun fail(message: String) {
-        val old = _state.value
-        val line = TerminalLine(
-            id = lineIds.getAndIncrement(),
-            text = "[ERROR] $message",
-            severity = "error",
-            isError = true
-        )
-        _state.value = old.copy(
-            phase = ScanPhase.FAILED,
-            running = false,
-            error = message,
-            terminalLines = (old.terminalLines + line).takeLast(MAX_TERMINAL_LINES),
-            finishedAt = System.currentTimeMillis()
-        )
+        synchronized(lock) {
+            val line = TerminalLine(
+                id = lineIds.getAndIncrement(),
+                text = "[ERROR] $message",
+                severity = "error",
+                isError = true
+            )
+            pending.addLast(line)
+            flushLocked()
+            val old = _state.value
+            _state.value = old.copy(
+                phase = ScanPhase.FAILED,
+                running = false,
+                error = message,
+                finishedAt = System.currentTimeMillis()
+            )
+        }
     }
 }

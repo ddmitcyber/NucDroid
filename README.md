@@ -10,12 +10,13 @@ Aplikasi Android native untuk pemindaian keamanan web berbasis binary **Nuclei P
 
 ## Fitur
 
-- **Home / AI Scan** — status Nuclei (Ready/Not Found), versi, jumlah template, prompt besar, chip contoh (XSS, SQLi, CVE, Exposed Files, Takeover, Full Scan), streaming respons AI, kotak perintah monospace yang bisa diedit, RUN/STOP, terminal realtime berwarna per severity.
-- **Manual Mode** — tab kecil di Home untuk mengetik target dan flag Nuclei sendiri; perintah tetap divalidasi dan default dari Settings ditambahkan otomatis.
+- **Home / AI Scan** — status Nuclei (Ready/Not Found), versi, jumlah template, prompt besar, chip contoh termasuk preset **Cepat (Tes)**, streaming respons AI, kotak perintah monospace yang bisa diedit, RUN/STOP, terminal realtime berwarna per severity, dan tombol **TES KONEKSI**.
+- **Animasi loading** — radar scan berputar, teks status berganti tiap 2 detik, progress bar indeterminate, counter waktu/temuan/log, efek typewriter, dan tombol **BATALKAN SCAN**; bisa dimatikan lewat toggle **Animasi Loading** di Settings.
+- **Manual Mode** — tab kecil di Home untuk mengetik target dan flag Nuclei sendiri; ada preset Cepat (Tes), XSS + SQLi, Stealth, dan Agresif.
 - **Results** — parsing JSONL menjadi daftar temuan, filter severity, pencarian, detail temuan, copy, share, export JSONL, dan **Analyze with AI**.
-- **History** — riwayat scan dari Room (target, prompt, command, tanggal, jumlah temuan), scan ulang, dan hapus.
+- **History** — riwayat scan dari Room (target, prompt, command, tanggal, jumlah temuan, status termasuk CANCELLED/WARNING), scan ulang, dan hapus.
 - **Templates** — 9 kategori template beserta jumlahnya, update template, daftar file YAML, dan viewer isi YAML.
-- **Settings** — Base URL, API Key terenkripsi, Fetch Models, Test Connection, temperature, max tokens, system prompt, serta default Nuclei (rate limit, concurrency, timeout, retries, proxy, custom header).
+- **Settings** — Base URL, API Key terenkripsi, Fetch Models, Test Connection, temperature, max tokens, system prompt, default Nuclei (rate limit, concurrency, timeout, retries, proxy, custom header), toggle **Gunakan Resolver DNS Lokal** (default OFF), dan toggle **Animasi Loading** (default ON).
 - **Background scan** — Foreground Service dengan notifikasi dan tombol STOP.
 
 ## Struktur Project
@@ -99,6 +100,19 @@ Sebelum scan dimulai, `ScanService` memeriksa folder template:
 
 Jika filter `-tags`/`-severity` tidak cocok dengan satu pun template, aplikasi menampilkan pesan agar filter dilonggarkan, bukan sekadar kode keluar 1.
 
+## Tes Koneksi
+
+Tombol **TES KONEKSI** di Home menjalankan perintah tetap berikut (tanpa `-silent`, `-proxy`, `-tags`, maupun `-severity`):
+
+```
+libnuclei.so -u https://example.com -t <path>/nuclei-templates/http/technologies/tech-detect.yaml -jsonl -nc -duc -timeout 10 -retries 1
+```
+
+- Jika `tech-detect.yaml` tidak ada di path tersebut, aplikasi mencari file bernama `tech-detect.yaml` secara rekursif di folder template.
+- Terminal menampilkan perintah lengkap, seluruh stdout, seluruh stderr dengan prefix `[STDERR]`, dan exit code.
+- Jika exit code 0 dan minimal satu baris JSON valid, aplikasi menampilkan banner hijau **TES BERHASIL: Nuclei, DNS, internet, dan parser normal.** dan menyimpan temuannya ke Results/History.
+- Jika 0 JSON atau exit code bukan 0, status menjadi **FAILED** dan banner merah **TES GAGAL** menampilkan error asli dari stderr.
+
 ## Menjalankan Pertama Kali
 
 1. Install APK debug.
@@ -150,12 +164,27 @@ Alur:
 1. Tulis prompt lalu tekan **GENERATE COMMAND**.
 2. AI streaming mengembalikan JSON:
    ```json
-   {"command":"nuclei -u https://example.com -tags xss,sqli -severity high,critical -rl 50 -c 25 -timeout 10 -jsonl -silent -nc -duc","explanation":"...","risk":"medium"}
+   {"command":"nuclei -u https://example.com -tags xss,sqli -severity high,critical -rl 50 -c 25 -timeout 10 -jsonl -v -nc -duc","explanation":"...","risk":"medium"}
    ```
 3. Perintah tampil di kotak monospace dan bisa diedit.
 4. Tekan **RUN**, periksa dialog konfirmasi, lalu **JALANKAN SCAN**.
-5. Terminal menampilkan output realtime. Tekan **STOP** untuk menghentikan.
+5. Terminal menampilkan output realtime (stdout dan stderr). Tekan **STOP** atau **BATALKAN SCAN** untuk menghentikan proses Nuclei; status menjadi **CANCELLED**.
 6. Buka **Results** untuk melihat temuan, lalu tekan **ANALYZE WITH AI** untuk ringkasan, dampak, dan rekomendasi.
+
+Preset **Cepat (Tes)** memakai:
+
+```
+-tags tech,misconfig,exposure -severity info,low,medium,high,critical -rl 50 -c 25 -timeout 10
+```
+
+## Cara Membaca Hasil Scan
+
+- Baris stdout yang diawali `{` diparse sebagai temuan JSONL; baris lain dan seluruh stderr ditampilkan di terminal sebagai log (`[STDERR]` untuk stderr).
+- `-silent` dihapus dan diganti `-v` agar log/error terlihat.
+- Default severity adalah `info,low,medium,high,critical`; temuan info/low tidak dibuang.
+- Target tanpa skema memakai `http://`; URL final ditulis di terminal (`[INFO] Target final: ...`).
+- Jika 0 temuan tetapi log berisi error request (timeout, connection refused, no such host, proxy error), kartu hasil menampilkan peringatan kuning **0 temuan, tapi ada error request. Cek terminal / coba Tes Koneksi.**
+- Jika exit code bukan 0, status menjadi **FAILED** dan error terakhir dari stderr ditampilkan di kartu hasil.
 
 ## Keamanan Perintah
 
@@ -166,7 +195,9 @@ Sebelum dijalankan, perintah divalidasi oleh `CommandValidator`:
 - Menolak perintah selain Nuclei.
 - Menolak flag berbahaya seperti `-update-templates`, `-version`, `-h`, `-o`, dan `-output` pada mode scan.
 - Wajib memiliki target `-u`/`-target`/`-l`.
-- Selalu menambahkan `-jsonl -silent -nc -duc` bila belum ada.
+- Membuang `-silent` bila ada dan selalu menambahkan `-jsonl -v -nc -duc` bila belum ada.
+- Menambahkan default severity `info,low,medium,high,critical` bila `-severity` belum ada.
+- Menormalkan target tanpa skema menjadi `http://`.
 - Menambahkan default dari Settings hanya jika flag terkait belum ada.
 
 Proses dijalankan dengan `ProcessBuilder` sebagai argumen terpisah, tanpa shell.
@@ -174,7 +205,7 @@ Proses dijalankan dengan `ProcessBuilder` sebagai argumen terpisah, tanpa shell.
 ## Catatan Teknis
 
 - **CA bundle:** binary Nuclei adalah build Linux, sehingga tidak otomatis memakai CA store Android. Aplikasi membawa `assets/cacert.pem`, menyalinnya ke `filesDir/cacert.pem`, dan mengisi `SSL_CERT_FILE` agar request HTTPS dan update template bisa memverifikasi sertifikat.
-- **DNS lokal:** resolver Go pada build Linux membaca `/etc/resolv.conf`, yang tidak tersedia untuk aplikasi Android. Saat scan HTTP/HTTPS (atau update template), NucDroid menyalakan proxy loopback sementara `LocalDnsProxy` yang meng-resolve hostname memakai resolver Android. Untuk scan, proxy diinjeksi sebagai `-proxy http://127.0.0.1:<port>` bila pengguna tidak mengisi proxy sendiri. Protokol `dns`/`network`/`ssl` yang tidak melewati HTTP proxy dapat membutuhkan resolver tambahan.
+- **DNS lokal:** resolver Go pada build Linux membaca `/etc/resolv.conf`, yang tidak tersedia untuk aplikasi Android. NucDroid menyediakan `LocalDnsProxy` loopback yang meng-resolve hostname memakai resolver Android. Toggle **Gunakan Resolver DNS Lokal** di Settings default **OFF**; argumen `-proxy http://127.0.0.1:<port>` hanya ditambahkan saat toggle ON. Status proxy aktif/nonaktif selalu ditulis di terminal. Protokol `dns`/`network`/`ssl` yang tidak melewati HTTP proxy dapat membutuhkan resolver tambahan.
 - **AI JSON:** AI diminta membalas hanya JSON valid. Parser tetap toleran terhadap code fence dan fallback perintah polos yang diawali `nuclei`.
 - **Database:** Room menyimpan `scans` dan `findings` dengan foreign key cascade; menghapus riwayat scan menghapus temuannya.
 - **API Key:** disimpan di `EncryptedSharedPreferences` (AES256-GCM untuk value, AES256-SIV untuk key).

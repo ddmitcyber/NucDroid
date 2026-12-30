@@ -43,20 +43,71 @@ class CoreLogicTest {
     @Test
     fun validatorAddsRequiredFlagsAndDefaults() {
         val result = CommandValidator.prepare(
-            "nuclei -u https://example.com -tags xss,sqli -severity high,critical",
+            "nuclei -u https://example.com -tags xss,sqli",
             settings,
             templatesPath
         )
         assertTrue(result.error ?: "", result.valid)
         assertTrue(result.command.contains("-jsonl"))
-        assertTrue(result.command.contains("-silent"))
+        assertTrue(result.command.contains("-v"))
+        assertFalse(result.command.contains("-silent"))
         assertTrue(result.command.contains("-nc"))
         assertTrue(result.command.contains("-duc"))
+        assertTrue(result.command.contains("-severity info,low,medium,high,critical"))
         assertTrue(result.command.contains("-rl 50"))
         assertTrue(result.command.contains("-c 25"))
         assertTrue(result.command.contains("-timeout 10"))
         assertTrue(result.command, result.command.contains("-t $templatesPath"))
         assertEquals("https://example.com", result.target)
+    }
+
+    @Test
+    fun validatorStripsSilentAndDefaultsTargetToHttp() {
+        val result = CommandValidator.prepare(
+            "nuclei -u example.com -tags xss -silent",
+            settings,
+            templatesPath
+        )
+        assertTrue(result.error ?: "", result.valid)
+        assertFalse(result.command.contains("-silent"))
+        assertTrue(result.command.contains("-v"))
+        assertTrue(result.command.contains("-u http://example.com"))
+        assertEquals("http://example.com", result.target)
+    }
+
+    @Test
+    fun testConnectionCommandIsExact() {
+        val template = java.io.File("/tmp/templates/http/technologies/tech-detect.yaml")
+        val tokens = com.nucdroid.app.nuclei.NucleiTestCommand.buildTokens(template)
+        assertEquals(
+            listOf(
+                "nuclei", "-u", "https://example.com", "-t", template.absolutePath,
+                "-jsonl", "-nc", "-duc", "-timeout", "10", "-retries", "1"
+            ),
+            tokens
+        )
+        listOf("-silent", "-proxy", "-tags", "-severity").forEach { forbidden ->
+            assertFalse("Tidak boleh ada $forbidden", tokens.contains(forbidden))
+        }
+    }
+
+    @Test
+    fun requestErrorDetectorMatchesRealNucleiWarnings() {
+        assertTrue(
+            com.nucdroid.app.nuclei.RequestErrorDetector.contains(
+                "[WRN] [CVE-2022-34049] Could not execute request for http://x: cause=\"no address found for host\""
+            )
+        )
+        assertTrue(
+            com.nucdroid.app.nuclei.RequestErrorDetector.contains(
+                "Get \"http://x\": dial tcp: connect: connection refused"
+            )
+        )
+        assertFalse(
+            com.nucdroid.app.nuclei.RequestErrorDetector.contains(
+                "[INF] Templates loaded for current scan: 100"
+            )
+        )
     }
 
     @Test
@@ -113,14 +164,14 @@ class CoreLogicTest {
             templatesPath
         )
         assertTrue(result.error ?: "", result.valid)
-        assertTrue(result.command.startsWith("nuclei -t $templatesPath -u https://example.com -tags xss -severity high,critical"))
+        assertTrue(result.command.startsWith("nuclei -t $templatesPath -u http://example.com -tags xss -severity high,critical"))
         assertTrue(result.command.contains("-jsonl"))
-        assertEquals("https://example.com", result.target)
+        assertEquals("http://example.com", result.target)
     }
 
     @Test
     fun parserAcceptsJsonAndFencedJson() {
-        val raw = "{\"command\":\"nuclei -u https://example.com -tags xss -jsonl -silent -nc -duc\",\"explanation\":\"Scan XSS\",\"risk\":\"medium\"}"
+        val raw = "{\"command\":\"nuclei -u https://example.com -tags xss -jsonl -v -nc -duc\",\"explanation\":\"Scan XSS\",\"risk\":\"medium\"}"
         val parsed = PromptCommandParser.parse(raw).getOrThrow()
         assertTrue(parsed.command.startsWith("nuclei "))
         assertEquals("Scan XSS", parsed.explanation)
@@ -160,7 +211,7 @@ class CoreLogicTest {
         val flags = listOf(
             "-u", "-l", "-t", "-tags", "-severity", "-type", "-etags", "-eid", "-id",
             "-c", "-bs", "-rl", "-timeout", "-retries", "-H", "-proxy", "-fr", "-jsonl",
-            "-o", "-silent", "-nc", "-stats", "-duc", "-as", "-passive", "-headless"
+            "-o", "-silent", "-v", "-nc", "-stats", "-duc", "-as", "-passive", "-headless"
         )
         flags.forEach { flag -> assertTrue("Flag $flag hilang", prompt.contains(flag)) }
         listOf(
@@ -170,7 +221,8 @@ class CoreLogicTest {
         assertTrue(prompt.contains("-rl 50"))
         assertTrue(prompt.contains("-rl 10"))
         assertTrue(prompt.contains("-rl 150"))
-        assertTrue(prompt.contains("-jsonl -silent -nc -duc"))
+        assertTrue(prompt.contains("-jsonl -v -nc -duc"))
+        assertTrue(prompt.contains("-tags tech,misconfig,exposure"))
     }
 
     @Test

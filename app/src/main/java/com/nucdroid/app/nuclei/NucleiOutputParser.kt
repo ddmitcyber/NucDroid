@@ -8,10 +8,18 @@ object NucleiOutputParser {
 
     private val severityRegex = Regex("\\[(critical|high|medium|low|info)]", RegexOption.IGNORE_CASE)
 
+    fun parseJsonObject(line: String): JSONObject? {
+        val trimmed = line.trim()
+        if (!trimmed.startsWith("{")) return null
+        return runCatching { JSONObject(trimmed) }.getOrNull()
+    }
+
+    fun isValidJson(line: String): Boolean = parseJsonObject(line) != null
+
     fun parseFinding(line: String): ParsedFinding? {
         val trimmed = line.trim()
         if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null
-        val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
+        val obj = parseJsonObject(trimmed) ?: return null
 
         val templateId = obj.optString("template-id")
             .ifBlank { obj.optString("templateID") }

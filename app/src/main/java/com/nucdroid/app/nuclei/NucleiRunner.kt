@@ -1,8 +1,10 @@
 package com.nucdroid.app.nuclei
 
 import com.nucdroid.app.ai.CommandValidator
+import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class NucleiRunner(
     private val manager: NucleiManager
@@ -11,9 +13,8 @@ class NucleiRunner(
     private var currentProcess: Process? = null
     private val stopRequested = AtomicBoolean(false)
 
-    fun run(command: String, onLine: (String) -> Unit): RunOutcome {
-        stopRequested.set(false)
-
+    /** Scan normal: selalu memakai -t folder template aplikasi. */
+    fun run(command: String, onLine: (String, Boolean) -> Unit): RunOutcome {
         val tokens = try {
             CommandValidator.tokenize(command)
         } catch (e: Exception) {
@@ -32,17 +33,28 @@ class NucleiRunner(
             )
         }
 
+        val finalTokens = CommandValidator.ensureTemplatePathArgs(tokens, templatesPath)
+        return execute(finalTokens, onLine)
+    }
+
+    /** Tes koneksi: argumen sudah final (memakai file tech-detect.yaml spesifik). */
+    fun runTest(template: File, onLine: (String, Boolean) -> Unit): RunOutcome {
+        if (!template.isFile) {
+            return RunOutcome(-1, false, "Template tech-detect.yaml tidak ditemukan")
+        }
+        return execute(NucleiTestCommand.buildTokens(template), onLine)
+    }
+
+    private fun execute(tokens: List<String>, onLine: (String, Boolean) -> Unit): RunOutcome {
+        stopRequested.set(false)
+
         val binary = manager.resolveBinary()
             ?: return RunOutcome(-1, false, "Binary nuclei tidak ditemukan di perangkat.")
 
-        // Pengaman terakhir: apa pun isi perintah, args selalu memakai -t absolut.
-        val finalTokens = CommandValidator.ensureTemplatePathArgs(tokens, templatesPath)
-        val args = listOf(binary.absolutePath) + finalTokens.drop(1)
-
+        val args = listOf(binary.absolutePath) + tokens.drop(1)
         val process = try {
-            val builder = manager.processBuilder(args)
-            builder.redirectErrorStream(true)
-            builder.start()
+            // stdout dan stderr dibaca terpisah, jadi redirectErrorStream harus OFF.
+            manager.processBuilder(args).start()
         } catch (e: Exception) {
             return RunOutcome(-1, false, "Gagal menjalankan nuclei: ${e.message ?: e.javaClass.simpleName}")
         }
@@ -50,23 +62,55 @@ class NucleiRunner(
         currentProcess = process
         if (stopRequested.get()) process.destroy()
 
-        var readError: String? = null
-        var noTemplatesError = false
-        try {
-            process.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                while (true) {
-                    val line = reader.readLine() ?: break
-                    if (line.contains("no templates provided for scan", ignoreCase = true)) {
-                        noTemplatesError = true
+        val noTemplatesError = AtomicBoolean(false)
+        val lastStderr = AtomicReference<String?>(null)
+        val lastErrorStderr = AtomicReference<String?>(null)
+        val readError = AtomicReference<String?>(null)
+
+        val stdoutThread = Thread({
+            try {
+                process.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        runCatching { onLine(line, false) }
                     }
-                    runCatching { onLine(line) }
+                }
+            } catch (e: Exception) {
+                if (!stopRequested.get()) {
+                    readError.set(e.message ?: e.javaClass.simpleName)
                 }
             }
-        } catch (e: Exception) {
-            if (!stopRequested.get()) {
-                readError = e.message ?: e.javaClass.simpleName
+        }, "nucdroid-stdout")
+
+        val stderrThread = Thread({
+            try {
+                process.errorStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isNotBlank()) {
+                            lastStderr.set(line.trim())
+                            val upper = line.uppercase()
+                            if (upper.contains("[FTL]") || upper.contains("[ERR]") || upper.contains("[ERROR]")) {
+                                lastErrorStderr.set(line.trim())
+                            }
+                        }
+                        if (line.contains("no templates provided for scan", ignoreCase = true)) {
+                            noTemplatesError.set(true)
+                        }
+                        runCatching { onLine(line, true) }
+                    }
+                }
+            } catch (e: Exception) {
+                if (!stopRequested.get() && readError.get() == null) {
+                    readError.set(e.message ?: e.javaClass.simpleName)
+                }
             }
-        }
+        }, "nucdroid-stderr")
+
+        stdoutThread.isDaemon = true
+        stderrThread.isDaemon = true
+        stdoutThread.start()
+        stderrThread.start()
 
         val exit = try {
             process.waitFor()
@@ -78,15 +122,21 @@ class NucleiRunner(
             currentProcess = null
         }
 
+        // Beri kesempatan reader menghabiskan sisa buffer sebelum proses ditutup.
+        runCatching { stdoutThread.join(2000) }
+        runCatching { stderrThread.join(2000) }
+
         val stopped = stopRequested.get()
+        val stderrTail = (lastErrorStderr.get() ?: lastStderr.get())?.takeIf { it.isNotBlank() }
         val error = when {
             stopped -> null
-            readError != null -> readError
-            noTemplatesError -> NO_MATCHING_TEMPLATES_MESSAGE
-            exit != 0 -> "Nuclei keluar dengan kode $exit."
+            noTemplatesError.get() -> NO_MATCHING_TEMPLATES_MESSAGE
+            readError.get() != null -> readError.get()
+            exit != 0 -> stderrTail?.let { "Nuclei keluar dengan kode $exit: ${it.take(400)}" }
+                ?: "Nuclei keluar dengan kode $exit."
             else -> null
         }
-        return RunOutcome(exit, stopped, error)
+        return RunOutcome(exit, stopped, error, stderrTail)
     }
 
     fun stop() {
@@ -98,12 +148,13 @@ class NucleiRunner(
         }
         Thread {
             try {
-                if (!process.waitFor(1500, TimeUnit.MILLISECONDS)) {
+                if (!process.waitFor(1200, TimeUnit.MILLISECONDS)) {
                     process.destroyForcibly()
                 }
             } catch (_: Exception) {
+                runCatching { process.destroyForcibly() }
             }
-        }.start()
+        }.apply { isDaemon = true }.start()
     }
 
     companion object {

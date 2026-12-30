@@ -32,7 +32,8 @@ data class TemplateFile(
 data class RunOutcome(
     val exitCode: Int,
     val stopped: Boolean,
-    val error: String? = null
+    val error: String? = null,
+    val lastStderr: String? = null
 )
 
 data class TerminalLine(
@@ -43,18 +44,29 @@ data class TerminalLine(
 )
 
 enum class ScanPhase {
-    IDLE, RUNNING, COMPLETED, STOPPED, FAILED
+    IDLE, RUNNING, COMPLETED, CANCELLED, FAILED
 }
 
 data class ScanState(
     val phase: ScanPhase = ScanPhase.IDLE,
     val running: Boolean = false,
+    val isTest: Boolean = false,
     val command: String = "",
     val prompt: String = "",
     val terminalLines: List<TerminalLine> = emptyList(),
+    val lineCount: Int = 0,
     val findingCount: Int = 0,
+    val jsonCount: Int = 0,
     val scanId: Long? = null,
     val error: String? = null,
+    val warning: String? = null,
+    val hasRequestErrors: Boolean = false,
+    val requestErrorCount: Int = 0,
+    val lastStderr: String? = null,
+    val testSucceeded: Boolean? = null,
+    val lastFindingName: String? = null,
+    val lastFindingAt: Long = 0L,
+    val proxyActive: Boolean? = null,
     val startedAt: Long = 0L,
     val finishedAt: Long? = null,
     val exitCode: Int? = null

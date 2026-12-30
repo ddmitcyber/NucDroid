@@ -4,10 +4,13 @@ import com.nucdroid.app.data.NucleiSettings
 
 object CommandValidator {
 
-    private val REQUIRED_FLAGS = listOf("-jsonl", "-silent", "-nc", "-duc")
+    private val REQUIRED_FLAGS = listOf("-jsonl", "-v", "-nc", "-duc")
+    private val STRIP_FLAGS = setOf("-silent")
     private val TEMPLATE_FLAGS = setOf("-t", "-template", "-templates")
     private val FORBIDDEN_FLAGS = setOf("-update-templates", "-ut", "-version", "-h", "-help", "-o", "-output")
     private val FORBIDDEN_PATTERNS = listOf(";", "&&", "||", "|", "`", "$(", "$", ">", "<", "&", "\n", "\r", "\u0000")
+
+    const val DEFAULT_SEVERITY = "info,low,medium,high,critical"
 
     fun tokenize(input: String): List<String> {
         val tokens = mutableListOf<String>()
@@ -82,8 +85,8 @@ object CommandValidator {
             return PreparedCommand(false, error = "Target belum ada. Sertakan -u https://contoh.com.")
         }
 
-        val missing = REQUIRED_FLAGS.filter { it !in tokens }
-        val command = if (missing.isEmpty()) input else "$input ${missing.joinToString(" ")}"
+        val normalized = normalizeTargetTokens(normalizeTokens(tokens))
+        val command = joinTokens(normalized)
         return PreparedCommand(
             valid = true,
             command = command,
@@ -91,10 +94,49 @@ object CommandValidator {
         )
     }
 
+    /** Membuang -silent, memastikan -jsonl -v -nc -duc, dan menormalkan target tanpa skema. */
+    fun normalize(command: String): String {
+        val tokens = runCatching { tokenize(command) }.getOrNull() ?: return command
+        if (tokens.isEmpty() || tokens.first() != "nuclei") return command
+        return joinTokens(normalizeTargetTokens(normalizeTokens(tokens)))
+    }
+
+    private fun normalizeTokens(tokens: List<String>): List<String> {
+        val output = tokens.filterNot { it.lowercase() in STRIP_FLAGS }.toMutableList()
+        REQUIRED_FLAGS.forEach { flag ->
+            if (flag !in output) output.add(flag)
+        }
+        return output
+    }
+
+    private fun normalizeTargetTokens(tokens: List<String>): List<String> {
+        val output = mutableListOf<String>()
+        var index = 0
+        while (index < tokens.size) {
+            val token = tokens[index]
+            if ((token == "-u" || token == "-target") && index + 1 < tokens.size) {
+                output.add(token)
+                output.add(normalizeTarget(tokens[index + 1]))
+                index += 2
+            } else {
+                output.add(token)
+                index += 1
+            }
+        }
+        return output
+    }
+
+    private fun joinTokens(tokens: List<String>): String =
+        tokens.joinToString(" ") { quoteArg(it) }
+
     fun applyDefaults(command: String, settings: NucleiSettings): String {
         val tokens = runCatching { tokenize(command) }.getOrElse { return command }
         val suffix = mutableListOf<String>()
 
+        if ("-severity" !in tokens && "-s" !in tokens) {
+            suffix.add("-severity")
+            suffix.add(DEFAULT_SEVERITY)
+        }
         if ("-rl" !in tokens && "-rate-limit" !in tokens) {
             suffix.add("-rl")
             suffix.add(settings.rateLimit.toString())
@@ -213,15 +255,16 @@ object CommandValidator {
         val index = tokens.indexOfFirst { it == "-u" || it == "-target" }
         if (index >= 0 && index + 1 < tokens.size) {
             val value = tokens[index + 1]
-            if (!value.startsWith("-")) return value
+            if (!value.startsWith("-")) return normalizeTarget(value)
         }
         return "-"
     }
 
+    /** Target tanpa skema memakai http:// (bukan https://). */
     fun normalizeTarget(raw: String): String {
         val value = raw.trim()
         if (value.isEmpty()) return ""
-        return if (value.contains("://")) value else "https://$value"
+        return if (value.contains("://")) value else "http://$value"
     }
 
     fun quoteArg(value: String): String {

@@ -197,7 +197,7 @@ class NucleiManager(private val context: Context) {
         }.getOrNull()
     }
 
-    fun updateTemplates(onLine: (String) -> Unit): Int {
+    fun updateTemplates(onLine: (String) -> Unit, useLocalDns: Boolean = false): Int {
         if (!templateUpdateLock.compareAndSet(false, true)) {
             onLine("[INFO] Update templates sedang berjalan di layar lain.")
             return -1
@@ -215,7 +215,11 @@ class NucleiManager(private val context: Context) {
             onLine("[INFO] Template dir: ${templatesDir.absolutePath}")
             onLine("[INFO] Menjalankan nuclei -update-templates ...")
             val proxy = LocalDnsProxy()
-            val proxyPort = proxy.start()
+            val proxyPort = if (useLocalDns) proxy.start() else null
+            if (useLocalDns && proxyPort == null) {
+                proxy.close()
+                onLine("[WARN] Resolver DNS lokal gagal dimulai. Update template memakai DNS sistem.")
+            }
             return try {
                 val proxyUrl = proxyPort?.let { "http://127.0.0.1:$it" }
                 val args = buildList {
@@ -237,7 +241,9 @@ class NucleiManager(private val context: Context) {
                     env["https_proxy"] = proxyUrl
                     env.remove("NO_PROXY")
                     env.remove("no_proxy")
-                    onLine("[INFO] Resolver DNS lokal aktif di 127.0.0.1:$proxyPort.")
+                    onLine("[INFO] Resolver DNS lokal AKTIF di 127.0.0.1:$proxyPort.")
+                } else if (!useLocalDns) {
+                    onLine("[INFO] Resolver DNS lokal NONAKTIF. Update template memakai DNS sistem.")
                 }
                 val process = builder.redirectErrorStream(true).start()
                 process.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
@@ -265,13 +271,13 @@ class NucleiManager(private val context: Context) {
      * nuclei -update-templates (tanpa -duc) dan alirkan outputnya ke [onLine].
      * Mengembalikan jumlah template YAML setelah proses selesai.
      */
-    fun ensureTemplatesReady(onLine: (String) -> Unit): Int {
+    fun ensureTemplatesReady(onLine: (String) -> Unit, useLocalDns: Boolean = false): Int {
         NucleiPaths.ensure(appContext)
         NucleiPaths.migrateLegacy(appContext)
         var count = countTemplates()
         if (count > 0) return count
         onLine("[INFO] Template belum tersedia. Mengunduh template Nuclei...")
-        val exit = updateTemplates(onLine)
+        val exit = updateTemplates(onLine, useLocalDns)
         count = countTemplates()
         if (count == 0) {
             onLine("[ERROR] Folder template masih kosong setelah update (exit $exit).")

@@ -94,7 +94,7 @@ class TemplatesViewModel(private val container: AppContainer) : ViewModel() {
         }
         viewModelScope.launch {
             val exit = withContext(Dispatchers.IO) {
-                container.nucleiManager.updateTemplates { line ->
+                container.nucleiManager.updateTemplates({ line ->
                     if (line.isNotBlank()) {
                         _ui.update { state ->
                             state.copy(
@@ -103,7 +103,7 @@ class TemplatesViewModel(private val container: AppContainer) : ViewModel() {
                             )
                         }
                     }
-                }
+                }, container.settingsStore.settings.value.nuclei.useLocalDns)
             }
             val categories = withContext(Dispatchers.IO) {
                 container.nucleiManager.listTemplateCategories()

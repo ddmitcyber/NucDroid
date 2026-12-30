@@ -19,6 +19,8 @@ import com.nucdroid.app.data.local.ParsedFinding
 import com.nucdroid.app.nuclei.LocalDnsProxy
 import com.nucdroid.app.nuclei.NucleiOutputParser
 import com.nucdroid.app.nuclei.NucleiPaths
+import com.nucdroid.app.nuclei.NucleiTestCommand
+import com.nucdroid.app.nuclei.RequestErrorDetector
 import com.nucdroid.app.nuclei.ScanPhase
 import com.nucdroid.app.nuclei.ScanStateHolder
 import kotlinx.coroutines.CancellationException
@@ -29,6 +31,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 
 class ScanService : Service() {
 
@@ -49,8 +53,8 @@ class ScanService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 if (scanJob?.isActive == true) {
-                    ScanStateHolder.appendLine("[STOP] Menghentikan pemindaian...", "info")
-                    updateNotification("Menghentikan pemindaian...", ongoing = true)
+                    ScanStateHolder.appendLine("[STOP] Membatalkan pemindaian...", "info")
+                    updateNotification("Membatalkan pemindaian...", ongoing = true)
                     app.container.nucleiRunner.stop()
                 } else {
                     stopSelf()
@@ -63,9 +67,12 @@ class ScanService : Service() {
                 } else {
                     val command = intent.getStringExtra(EXTRA_COMMAND).orEmpty()
                     val prompt = intent.getStringExtra(EXTRA_PROMPT).orEmpty()
-                    startForegroundNotification("Memulai pemindaian...")
+                    val mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_SCAN
+                    startForegroundNotification(
+                        if (mode == MODE_TEST) "Menjalankan Tes Koneksi..." else "Memulai pemindaian..."
+                    )
                     scanJob = serviceScope.launch {
-                        executeScan(command, prompt)
+                        if (mode == MODE_TEST) executeTest() else executeScan(command, prompt)
                     }
                 }
             }
@@ -87,12 +94,14 @@ class ScanService : Service() {
         val startedAt = System.currentTimeMillis()
         var dnsProxy: LocalDnsProxy? = null
         try {
-            ScanStateHolder.start(command, prompt)
+            ScanStateHolder.start(command, prompt, isTest = false)
             ScanStateHolder.appendLine("[INFO] NucDroid memulai pemindaian...", "info")
             ScanStateHolder.appendLine("$ $command", "info")
             updateNotification("Memulai pemindaian...", ongoing = true)
 
             val manager = app.container.nucleiManager
+            val settings = app.container.settingsStore.settings.value
+            val useLocalDns = settings.nuclei.useLocalDns
             val templatesPath = manager.templatesDir.absolutePath
             ScanStateHolder.appendLine("[INFO] HOME: ${NucleiPaths.homeDir(this).absolutePath}", "info")
             ScanStateHolder.appendLine("[INFO] Template dir: $templatesPath", "info")
@@ -107,12 +116,12 @@ class ScanService : Service() {
                 ScanStateHolder.appendLine("[INFO] Mengunduh template Nuclei...", "info")
                 updateNotification("Mengunduh template Nuclei...", ongoing = true)
                 val updateExit = withContext(Dispatchers.IO) {
-                    manager.updateTemplates { line ->
+                    manager.updateTemplates({ line ->
                         if (line.isNotBlank()) {
                             val severity = NucleiOutputParser.severityOf(line)
                             ScanStateHolder.appendLine(line, severity, isError = severity == "error")
                         }
-                    }
+                    }, useLocalDns)
                 }
                 templateCount = withContext(Dispatchers.IO) { manager.countTemplates() }
                 ScanStateHolder.appendLine("[INFO] Jumlah template ditemukan: $templateCount", "info")
@@ -134,80 +143,114 @@ class ScanService : Service() {
                 updateNotification("Menjalankan pemindaian Nuclei...", ongoing = true)
             }
 
-            var executionCommand = CommandValidator.ensureTemplatePath(command, templatesPath)
+            var executionCommand = CommandValidator.ensureTemplatePath(
+                CommandValidator.normalize(command),
+                templatesPath
+            )
             val hasProxyFlag = runCatching {
                 CommandValidator.tokenize(executionCommand).any {
                     it == "-proxy" || it == "-p" || it.startsWith("-proxy=")
                 }
             }.getOrDefault(false)
-            if (!hasProxyFlag) {
+
+            if (useLocalDns && !hasProxyFlag) {
                 val proxy = LocalDnsProxy()
                 val proxyPort = proxy.start()
                 if (proxyPort != null) {
                     dnsProxy = proxy
                     executionCommand = "$executionCommand -proxy http://127.0.0.1:$proxyPort"
+                    ScanStateHolder.setProxyActive(true)
                     ScanStateHolder.appendLine(
-                        "[INFO] Resolver DNS lokal aktif di 127.0.0.1:$proxyPort untuk koneksi HTTP/HTTPS.",
-                        null
+                        "[INFO] Resolver DNS lokal AKTIF di 127.0.0.1:$proxyPort untuk koneksi HTTP/HTTPS.",
+                        "info"
                     )
                 } else {
                     proxy.close()
+                    ScanStateHolder.setProxyActive(false)
+                    ScanStateHolder.appendLine(
+                        "[WARN] Resolver DNS lokal gagal dimulai. Scan memakai DNS sistem.",
+                        "info"
+                    )
                 }
+            } else if (hasProxyFlag) {
+                ScanStateHolder.setProxyActive(true)
+                ScanStateHolder.appendLine("[INFO] Proxy eksplisit pada perintah dipakai.", "info")
+            } else {
+                ScanStateHolder.setProxyActive(false)
+                ScanStateHolder.appendLine(
+                    "[INFO] Resolver DNS lokal NONAKTIF. Scan memakai DNS sistem.",
+                    "info"
+                )
             }
+
             executionCommand = CommandValidator.ensureTemplatePath(executionCommand, templatesPath)
             ScanStateHolder.setCommand(executionCommand)
+            ScanStateHolder.appendLine("[INFO] Target final: ${CommandValidator.extractTarget(executionCommand)}", "info")
             ScanStateHolder.appendLine("[INFO] Perintah: $executionCommand", "info")
 
-            val findings = mutableListOf<ParsedFinding>()
+            val findings = Collections.synchronizedList(mutableListOf<ParsedFinding>())
+            val jsonCount = AtomicInteger(0)
+            val requestErrors = AtomicInteger(0)
             var lastNotifiedCount = 0
 
             val outcome = withContext(Dispatchers.IO) {
-                app.container.nucleiRunner.run(executionCommand) { line ->
-                    val finding = NucleiOutputParser.parseFinding(line)
-                    if (finding != null) {
-                        findings.add(finding)
-                        ScanStateHolder.setFindingCount(findings.size)
-                        ScanStateHolder.appendLine(
-                            NucleiOutputParser.formatTerminalLine(finding),
-                            finding.severity
-                        )
-                        if (findings.size - lastNotifiedCount >= 3) {
-                            lastNotifiedCount = findings.size
-                            updateNotification("${findings.size} temuan sementara...", ongoing = true)
+                app.container.nucleiRunner.run(executionCommand) { line, isStderr ->
+                    handleLine(
+                        line = line,
+                        isStderr = isStderr,
+                        findings = findings,
+                        jsonCount = jsonCount,
+                        requestErrors = requestErrors,
+                        rawJsonOutput = false,
+                        onFinding = { _ ->
+                            val size = findings.size
+                            if (size - lastNotifiedCount >= 3) {
+                                lastNotifiedCount = size
+                                updateNotification("$size temuan sementara...", ongoing = true)
+                            }
                         }
-                    } else {
-                        val severity = NucleiOutputParser.severityOf(line)
-                        ScanStateHolder.appendLine(
-                            line,
-                            severity,
-                            isError = severity == "error"
-                        )
-                    }
+                    )
                 }
             }
 
-            val finalStatus = when {
-                outcome.stopped -> "STOPPED"
-                outcome.error == null && outcome.exitCode == 0 -> "COMPLETED"
-                else -> "FAILED"
+            val acceptedJson = jsonCount.get()
+            val requestErrorCount = requestErrors.get()
+            ScanStateHolder.appendLine("[INFO] Exit code: ${outcome.exitCode}", "info")
+            ScanStateHolder.appendLine("[INFO] JSON diterima: $acceptedJson", "info")
+            if (outcome.lastStderr != null && outcome.exitCode != 0) {
+                ScanStateHolder.appendLine("[STDERR] ${outcome.lastStderr}", "error", isError = true)
             }
-            val phase = when (finalStatus) {
-                "STOPPED" -> ScanPhase.STOPPED
-                "COMPLETED" -> ScanPhase.COMPLETED
-                else -> ScanPhase.FAILED
+
+            val stopped = outcome.stopped
+            val failedByExit = !stopped && outcome.exitCode != 0
+            val phase = when {
+                stopped -> ScanPhase.CANCELLED
+                failedByExit -> ScanPhase.FAILED
+                else -> ScanPhase.COMPLETED
             }
-            val target = CommandValidator.extractTarget(command)
+            val warning = if (!stopped && !failedByExit && findings.isEmpty() && requestErrorCount > 0) {
+                WARNING_REQUEST_ERRORS
+            } else {
+                null
+            }
+            val dbStatus = when {
+                stopped -> "CANCELLED"
+                failedByExit -> "FAILED"
+                warning != null -> "WARNING"
+                else -> "COMPLETED"
+            }
+            val target = CommandValidator.extractTarget(executionCommand)
 
             val saveResult = withContext(Dispatchers.IO) {
                 runCatching {
                     app.container.repository.saveScan(
                         target = target,
                         prompt = prompt,
-                        command = command,
+                        command = executionCommand,
                         createdAt = startedAt,
                         findingCount = findings.size,
-                        status = finalStatus,
-                        findings = findings
+                        status = dbStatus,
+                        findings = findings.toList()
                     )
                 }
             }
@@ -215,23 +258,30 @@ class ScanService : Service() {
             val saveError = saveResult.exceptionOrNull()?.let {
                 "Gagal menyimpan riwayat: ${it.message ?: it.javaClass.simpleName}"
             }
-            val error = outcome.error ?: saveError
+            val error = when {
+                stopped -> null
+                failedByExit -> outcome.error ?: "Nuclei keluar dengan kode ${outcome.exitCode}."
+                else -> saveError
+            }
 
             when {
-                outcome.stopped -> {
+                stopped -> {
                     ScanStateHolder.appendLine(
-                        "[STOP] Pemindaian dihentikan. ${findings.size} temuan tersimpan.",
+                        "[STOP] Pemindaian dibatalkan. ${findings.size} temuan tersimpan.",
                         "info"
                     )
                 }
-                error == null -> {
+                error != null -> {
+                    ScanStateHolder.appendLine("[ERROR] $error", "error", isError = true)
+                }
+                warning != null -> {
+                    ScanStateHolder.appendLine("[WARN] $warning", "info")
+                }
+                else -> {
                     ScanStateHolder.appendLine(
                         "[SELESAI] Pemindaian selesai. ${findings.size} temuan disimpan.",
                         "info"
                     )
-                }
-                else -> {
-                    ScanStateHolder.appendLine("[ERROR] $error", "error", isError = true)
                 }
             }
 
@@ -240,13 +290,19 @@ class ScanService : Service() {
                 scanId = scanId,
                 findingCount = findings.size,
                 exitCode = outcome.exitCode,
-                error = error
+                error = error,
+                warning = warning,
+                jsonCount = acceptedJson,
+                lastStderr = outcome.lastStderr,
+                hasRequestErrors = requestErrorCount > 0,
+                requestErrorCount = requestErrorCount
             )
 
             val notificationText = when {
-                outcome.stopped -> "Dihentikan: ${findings.size} temuan"
-                error == null -> "Selesai: ${findings.size} temuan ditemukan"
-                else -> "Gagal: ${error.take(80)}"
+                stopped -> "Dibatalkan: ${findings.size} temuan"
+                failedByExit -> "Gagal: ${(error ?: "exit ${outcome.exitCode}").take(80)}"
+                warning != null -> "Selesai: 0 temuan, ada error request"
+                else -> "Selesai: ${findings.size} temuan ditemukan"
             }
             finishNotification(notificationText)
         } catch (e: CancellationException) {
@@ -260,6 +316,220 @@ class ScanService : Service() {
             dnsProxy?.close()
             scanJob = null
             stopSelf()
+        }
+    }
+
+    private suspend fun executeTest() {
+        val startedAt = System.currentTimeMillis()
+        try {
+            ScanStateHolder.start("", "Tes Koneksi", isTest = true)
+            ScanStateHolder.appendLine("[INFO] NucDroid memulai Tes Koneksi...", "info")
+            updateNotification("Menjalankan Tes Koneksi...", ongoing = true)
+
+            val manager = app.container.nucleiManager
+            val templatesPath = manager.templatesDir.absolutePath
+            ScanStateHolder.appendLine("[INFO] HOME: ${NucleiPaths.homeDir(this).absolutePath}", "info")
+            ScanStateHolder.appendLine("[INFO] Template dir: $templatesPath", "info")
+            ScanStateHolder.setProxyActive(false)
+            ScanStateHolder.appendLine(
+                "[INFO] Resolver DNS lokal NONAKTIF untuk Tes Koneksi (memakai DNS sistem).",
+                "info"
+            )
+
+            val binary = manager.resolveBinary()
+            if (binary == null) {
+                val message = "Binary nuclei tidak ditemukan di perangkat."
+                ScanStateHolder.appendLine("[ERROR] $message", "error", isError = true)
+                ScanStateHolder.finish(
+                    phase = ScanPhase.FAILED,
+                    scanId = null,
+                    findingCount = 0,
+                    exitCode = null,
+                    error = message,
+                    testSucceeded = false
+                )
+                finishNotification("Tes koneksi gagal: binary tidak ada")
+                return
+            }
+
+            val template = NucleiTestCommand.findTemplate(manager.templatesDir)
+            if (template == null) {
+                val message = "Template tech-detect.yaml tidak ditemukan"
+                ScanStateHolder.appendLine("[ERROR] $message", "error", isError = true)
+                ScanStateHolder.finish(
+                    phase = ScanPhase.FAILED,
+                    scanId = null,
+                    findingCount = 0,
+                    exitCode = null,
+                    error = message,
+                    testSucceeded = false
+                )
+                finishNotification("Tes koneksi gagal: template tidak ada")
+                return
+            }
+
+            val display = NucleiTestCommand.display(template)
+            ScanStateHolder.setCommand(display)
+            ScanStateHolder.appendLine("[INFO] Template: ${template.absolutePath}", "info")
+            ScanStateHolder.appendLine("[INFO] Perintah: $display", "info")
+
+            val findings = Collections.synchronizedList(mutableListOf<ParsedFinding>())
+            val jsonCount = AtomicInteger(0)
+            val requestErrors = AtomicInteger(0)
+
+            val outcome = withContext(Dispatchers.IO) {
+                app.container.nucleiRunner.runTest(template) { line, isStderr ->
+                    handleLine(
+                        line = line,
+                        isStderr = isStderr,
+                        findings = findings,
+                        jsonCount = jsonCount,
+                        requestErrors = requestErrors,
+                        rawJsonOutput = true,
+                        onFinding = { }
+                    )
+                }
+            }
+
+            val acceptedJson = jsonCount.get()
+            ScanStateHolder.appendLine("[INFO] Exit code: ${outcome.exitCode}", "info")
+            ScanStateHolder.appendLine("[INFO] JSON diterima: $acceptedJson", "info")
+
+            val success = !outcome.stopped && outcome.exitCode == 0 && acceptedJson >= 1
+            val stderrDetail = outcome.lastStderr?.takeIf { it.isNotBlank() }
+            val detail = when {
+                success -> null
+                outcome.stopped -> "Tes koneksi dibatalkan."
+                outcome.exitCode != 0 -> outcome.error
+                    ?: stderrDetail
+                    ?: "Nuclei keluar dengan kode ${outcome.exitCode}."
+                else -> buildString {
+                    append("Nuclei tidak mengeluarkan JSON yang valid (0 temuan). ")
+                    append("Periksa koneksi internet/DNS.")
+                    if (!stderrDetail.isNullOrBlank()) {
+                        append(" Stderr terakhir: ")
+                        append(stderrDetail.take(300))
+                    }
+                }
+            }
+
+            val saveResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    app.container.repository.saveScan(
+                        target = NucleiTestCommand.TARGET,
+                        prompt = "Tes Koneksi",
+                        command = display,
+                        createdAt = startedAt,
+                        findingCount = findings.size,
+                        status = if (success) "COMPLETED" else "FAILED",
+                        findings = findings.toList()
+                    )
+                }
+            }
+            val scanId = saveResult.getOrNull()
+
+            if (success) {
+                ScanStateHolder.appendLine(
+                    "[INFO] TES BERHASIL: Nuclei, DNS, internet, dan parser normal.",
+                    "info"
+                )
+                ScanStateHolder.finish(
+                    phase = ScanPhase.COMPLETED,
+                    scanId = scanId,
+                    findingCount = findings.size,
+                    exitCode = outcome.exitCode,
+                    error = null,
+                    jsonCount = acceptedJson,
+                    lastStderr = outcome.lastStderr,
+                    testSucceeded = true
+                )
+                finishNotification("Tes koneksi berhasil: ${findings.size} temuan")
+            } else {
+                val message = detail ?: "Tes koneksi gagal."
+                ScanStateHolder.appendLine("[ERROR] TES GAGAL: $message", "error", isError = true)
+                ScanStateHolder.finish(
+                    phase = ScanPhase.FAILED,
+                    scanId = scanId,
+                    findingCount = findings.size,
+                    exitCode = outcome.exitCode,
+                    error = message,
+                    jsonCount = acceptedJson,
+                    lastStderr = outcome.lastStderr,
+                    testSucceeded = false
+                )
+                finishNotification("Tes koneksi gagal: ${message.take(70)}")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val message = "Terjadi kesalahan tak terduga: ${e.message ?: e.javaClass.simpleName}"
+            ScanStateHolder.appendLine("[ERROR] $message", "error", isError = true)
+            ScanStateHolder.fail(message)
+            ScanStateHolder.finish(
+                phase = ScanPhase.FAILED,
+                scanId = null,
+                findingCount = 0,
+                exitCode = null,
+                error = message,
+                testSucceeded = false
+            )
+            finishNotification("Tes koneksi gagal: ${message.take(70)}")
+        } finally {
+            scanJob = null
+            stopSelf()
+        }
+    }
+
+    private fun handleLine(
+        line: String,
+        isStderr: Boolean,
+        findings: MutableList<ParsedFinding>,
+        jsonCount: AtomicInteger,
+        requestErrors: AtomicInteger,
+        rawJsonOutput: Boolean,
+        onFinding: (ParsedFinding) -> Unit
+    ) {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) return
+
+        if (isStderr) {
+            val isErr = trimmed.startsWith("[FTL]") ||
+                trimmed.startsWith("[ERR]") ||
+                trimmed.contains("[FTL]") ||
+                trimmed.contains("[ERR]")
+            ScanStateHolder.appendLine("[STDERR] $line", if (isErr) "error" else null, isError = isErr)
+            if (RequestErrorDetector.contains(trimmed)) {
+                requestErrors.incrementAndGet()
+            }
+            return
+        }
+
+        if (trimmed.startsWith("{")) {
+            val obj = NucleiOutputParser.parseJsonObject(trimmed)
+            if (obj != null) {
+                jsonCount.incrementAndGet()
+                ScanStateHolder.setJsonCount(jsonCount.get())
+                val finding = NucleiOutputParser.parseFinding(trimmed)
+                if (finding != null) {
+                    findings.add(finding)
+                    ScanStateHolder.setFindingCount(findings.size)
+                    ScanStateHolder.setLastFinding(finding.templateName.ifBlank { finding.templateId })
+                    ScanStateHolder.appendLine(
+                        if (rawJsonOutput) trimmed else NucleiOutputParser.formatTerminalLine(finding),
+                        finding.severity
+                    )
+                    onFinding(finding)
+                } else {
+                    ScanStateHolder.appendLine(line, "info")
+                }
+                return
+            }
+        }
+
+        val severity = NucleiOutputParser.severityOf(line)
+        ScanStateHolder.appendLine(line, severity, isError = severity == "error")
+        if (RequestErrorDetector.contains(line)) {
+            requestErrors.incrementAndGet()
         }
     }
 
@@ -350,23 +620,41 @@ class ScanService : Service() {
         const val ACTION_STOP = "com.nucdroid.app.action.STOP_SCAN"
         const val EXTRA_COMMAND = "extra_command"
         const val EXTRA_PROMPT = "extra_prompt"
+        const val EXTRA_MODE = "extra_mode"
+        const val MODE_SCAN = "scan"
+        const val MODE_TEST = "test"
+        const val WARNING_REQUEST_ERRORS =
+            "0 temuan, tapi ada error request. Cek terminal / coba Tes Koneksi."
 
         fun start(context: Context, command: String, prompt: String) {
             val intent = Intent(context, ScanService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_COMMAND, command)
                 putExtra(EXTRA_PROMPT, prompt)
+                putExtra(EXTRA_MODE, MODE_SCAN)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            startService(context, intent)
+        }
+
+        fun startTest(context: Context) {
+            val intent = Intent(context, ScanService::class.java).apply {
+                action = ACTION_START
+                putExtra(EXTRA_MODE, MODE_TEST)
             }
+            startService(context, intent)
         }
 
         fun stop(context: Context) {
             val intent = Intent(context, ScanService::class.java).setAction(ACTION_STOP)
             context.startService(intent)
+        }
+
+        private fun startService(context: Context, intent: Intent) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
         }
     }
 }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -25,6 +26,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -367,6 +370,56 @@ fun SettingsScreen(factory: NucDroidViewModelFactory) {
         }
 
         Spacer(Modifier.height(16.dp))
+        SectionLabel("Perilaku Scan")
+        NeonCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Gunakan Resolver DNS Lokal",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TextPrimary
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Default NONAKTIF. Aktifkan hanya jika DNS perangkat bermasalah; argumen -proxy hanya ditambahkan saat toggle ini ON.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                        lineHeight = 17.sp
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Switch(
+                    checked = ui.useLocalDns,
+                    onCheckedChange = viewModel::onUseLocalDnsChange,
+                    colors = neonSwitchColors()
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Animasi Loading",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TextPrimary
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Radar scan, teks status berganti, dan efek typewriter di terminal. Default AKTIF.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                        lineHeight = 17.sp
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Switch(
+                    checked = ui.loadingAnimation,
+                    onCheckedChange = viewModel::onLoadingAnimationChange,
+                    colors = neonSwitchColors()
+                )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
         NeonButton(
             text = "SIMPAN PENGATURAN",
             onClick = viewModel::save,
@@ -381,6 +434,16 @@ fun SettingsScreen(factory: NucDroidViewModelFactory) {
         Spacer(Modifier.height(28.dp))
     }
 }
+
+@Composable
+private fun neonSwitchColors() = SwitchDefaults.colors(
+    checkedThumbColor = NeonGreen,
+    checkedTrackColor = NeonGreen.copy(alpha = 0.35f),
+    checkedBorderColor = NeonGreen,
+    uncheckedThumbColor = TextMuted,
+    uncheckedTrackColor = BorderGreen.copy(alpha = 0.35f),
+    uncheckedBorderColor = BorderGreen
+)
 
 @Composable
 private fun NeonField(

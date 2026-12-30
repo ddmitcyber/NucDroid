@@ -44,9 +44,14 @@ class SettingsStore(context: Context) {
             timeout = prefs.getInt(KEY_TIMEOUT, 10),
             retries = prefs.getInt(KEY_RETRIES, 1),
             proxy = prefs.getString(KEY_PROXY, "") ?: "",
-            headers = prefs.getString(KEY_HEADERS, "") ?: ""
+            headers = prefs.getString(KEY_HEADERS, "") ?: "",
+            useLocalDns = prefs.getBoolean(KEY_USE_LOCAL_DNS, false)
         )
-        return AppSettings(ai, nuclei)
+        return AppSettings(
+            ai = ai,
+            nuclei = nuclei,
+            loadingAnimation = prefs.getBoolean(KEY_LOADING_ANIMATION, true)
+        )
     }
 
     fun save(settings: AppSettings) {
@@ -63,6 +68,8 @@ class SettingsStore(context: Context) {
             .putInt(KEY_RETRIES, settings.nuclei.retries.coerceIn(0, 10))
             .putString(KEY_PROXY, settings.nuclei.proxy.trim())
             .putString(KEY_HEADERS, settings.nuclei.headers.trim())
+            .putBoolean(KEY_USE_LOCAL_DNS, settings.nuclei.useLocalDns)
+            .putBoolean(KEY_LOADING_ANIMATION, settings.loadingAnimation)
             .apply()
         _settings.value = settings
     }
@@ -80,5 +87,7 @@ class SettingsStore(context: Context) {
         private const val KEY_RETRIES = "nuclei_retries"
         private const val KEY_PROXY = "nuclei_proxy"
         private const val KEY_HEADERS = "nuclei_headers"
+        private const val KEY_USE_LOCAL_DNS = "nuclei_use_local_dns"
+        private const val KEY_LOADING_ANIMATION = "ui_loading_animation"
     }
 }

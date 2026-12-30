@@ -31,6 +31,8 @@ data class SettingsUiState(
     val retries: String = "1",
     val proxy: String = "",
     val headers: String = "",
+    val useLocalDns: Boolean = false,
+    val loadingAnimation: Boolean = true,
     val models: List<String> = emptyList(),
     val isFetching: Boolean = false,
     val fetchMessage: UiMessage? = null,
@@ -58,7 +60,9 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             timeout = settings.nuclei.timeout.toString(),
             retries = settings.nuclei.retries.toString(),
             proxy = settings.nuclei.proxy,
-            headers = settings.nuclei.headers
+            headers = settings.nuclei.headers,
+            useLocalDns = settings.nuclei.useLocalDns,
+            loadingAnimation = settings.loadingAnimation
         )
     }
 
@@ -110,6 +114,14 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         _ui.update { it.copy(headers = value, savedMessage = null) }
     }
 
+    fun onUseLocalDnsChange(value: Boolean) {
+        _ui.update { it.copy(useLocalDns = value, savedMessage = null) }
+    }
+
+    fun onLoadingAnimationChange(value: Boolean) {
+        _ui.update { it.copy(loadingAnimation = value, savedMessage = null) }
+    }
+
     fun resetSystemPrompt() {
         _ui.update {
             it.copy(
@@ -139,9 +151,10 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             timeout = timeout.coerceIn(1, 120),
             retries = retries.coerceIn(0, 10),
             proxy = current.proxy.trim(),
-            headers = current.headers.trim()
+            headers = current.headers.trim(),
+            useLocalDns = current.useLocalDns
         )
-        container.settingsStore.save(AppSettings(ai, nuclei))
+        container.settingsStore.save(AppSettings(ai, nuclei, current.loadingAnimation))
         _ui.update {
             it.copy(
                 baseUrl = ai.baseUrl,
@@ -156,6 +169,8 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
                 retries = nuclei.retries.toString(),
                 proxy = nuclei.proxy,
                 headers = nuclei.headers,
+                useLocalDns = nuclei.useLocalDns,
+                loadingAnimation = current.loadingAnimation,
                 savedMessage = UiMessage("Pengaturan tersimpan aman di EncryptedSharedPreferences.")
             )
         }
