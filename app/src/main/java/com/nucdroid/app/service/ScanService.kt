@@ -461,6 +461,7 @@ class ScanService : Service() {
             val scanCompletedLogged = AtomicBoolean(false)
             val executedTemplates = AtomicInteger(0)
             val httpConnections = AtomicInteger(0)
+            val templateVersion = AtomicReference("")
             var lastNotifiedCount = 0
 
             val outcome = withContext(Dispatchers.IO) {
@@ -507,6 +508,7 @@ class ScanService : Service() {
                             requestLogCounter = requestLogCounter,
                             executedTemplates = executedTemplates,
                             httpConnections = httpConnections,
+                            templateVersion = templateVersion,
                             onFirstJson = {
                                 if (firstJsonLogged.compareAndSet(false, true)) {
                                     logWaktu("Baris JSON pertama diterima")
@@ -594,7 +596,12 @@ class ScanService : Service() {
                         createdAt = startedAt,
                         findingCount = findings.size,
                         status = dbStatus,
-                        findings = findings.toList()
+                        findings = findings.toList(),
+                        presetId = preset?.id.orEmpty(),
+                        durationMs = elapsed(),
+                        executedTemplates = executedTemplates.get(),
+                        httpConnections = httpConnectionCount,
+                        templateVersion = templateVersion.get()
                     )
                 }
             }
@@ -779,6 +786,7 @@ class ScanService : Service() {
             val scanCompletedLogged = AtomicBoolean(false)
             val executedTemplates = AtomicInteger(0)
             val httpConnections = AtomicInteger(0)
+            val templateVersion = AtomicReference("")
 
             val outcome = withContext(Dispatchers.IO) {
                 app.container.nucleiRunner.runTest(
@@ -824,6 +832,7 @@ class ScanService : Service() {
                             requestLogCounter = requestLogCounter,
                             executedTemplates = executedTemplates,
                             httpConnections = httpConnections,
+                            templateVersion = templateVersion,
                             onFirstJson = {
                                 if (firstJsonLogged.compareAndSet(false, true)) {
                                     logWaktu("Baris JSON pertama diterima")
@@ -887,7 +896,12 @@ class ScanService : Service() {
                         createdAt = startedAt,
                         findingCount = findings.size,
                         status = if (success) "COMPLETED" else "FAILED",
-                        findings = findings.toList()
+                        findings = findings.toList(),
+                        presetId = "",
+                        durationMs = elapsed(),
+                        executedTemplates = executedTemplates.get(),
+                        httpConnections = httpConnections.get(),
+                        templateVersion = templateVersion.get()
                     )
                 }
             }
@@ -977,6 +991,7 @@ class ScanService : Service() {
         requestLogCounter: AtomicInteger,
         executedTemplates: AtomicInteger,
         httpConnections: AtomicInteger,
+        templateVersion: AtomicReference<String>,
         onFirstJson: () -> Unit,
         onFinding: (ParsedFinding) -> Unit
     ) {
@@ -1010,6 +1025,10 @@ class ScanService : Service() {
 
         NucleiOutputParser.parseHttpConnections(trimmed)?.let { count ->
             httpConnections.set(count)
+        }
+
+        NucleiOutputParser.parseTemplatesVersion(trimmed)?.let { version ->
+            templateVersion.compareAndSet("", version)
         }
 
         val isRequestError = RequestErrorDetector.contains(trimmed)

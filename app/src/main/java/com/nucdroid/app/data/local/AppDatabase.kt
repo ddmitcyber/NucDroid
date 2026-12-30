@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [ScanEntity::class, FindingEntity::class, FindingAnalysisEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -39,6 +39,21 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Migrasi 2 -> 3: menambah metadata scan (preset, durasi, template
+         * dieksekusi, HTTP connections, versi template) ke tabel scans.
+         * Tabel findings dan finding_analyses tidak disentuh.
+         */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `scans` ADD COLUMN `presetId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `scans` ADD COLUMN `durationMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `scans` ADD COLUMN `executedTemplates` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `scans` ADD COLUMN `httpConnections` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `scans` ADD COLUMN `templateVersion` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -49,7 +64,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "nucdroid.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

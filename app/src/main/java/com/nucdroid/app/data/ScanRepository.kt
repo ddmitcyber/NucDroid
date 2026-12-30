@@ -23,7 +23,12 @@ class ScanRepository(private val dao: ScanDao) {
         createdAt: Long,
         findingCount: Int,
         status: String,
-        findings: List<ParsedFinding>
+        findings: List<ParsedFinding>,
+        presetId: String = "",
+        durationMs: Long = 0,
+        executedTemplates: Int = 0,
+        httpConnections: Int = 0,
+        templateVersion: String = ""
     ): Long {
         val scan = ScanEntity(
             target = target.ifBlank { "-" },
@@ -31,7 +36,12 @@ class ScanRepository(private val dao: ScanDao) {
             command = command,
             createdAt = createdAt,
             findingCount = findingCount,
-            status = status
+            status = status,
+            presetId = presetId,
+            durationMs = durationMs,
+            executedTemplates = executedTemplates,
+            httpConnections = httpConnections,
+            templateVersion = templateVersion
         )
         return dao.insertScanWithFindings(scan, findings)
     }
@@ -43,4 +53,10 @@ class ScanRepository(private val dao: ScanDao) {
     suspend fun getAnalysis(findingId: Long): FindingAnalysisEntity? = dao.getAnalysis(findingId)
 
     suspend fun saveAnalysis(analysis: FindingAnalysisEntity) = dao.upsertAnalysis(analysis)
+
+    suspend fun getFindingsForScan(scanId: Long): List<FindingEntity> =
+        dao.getFindingsForScan(scanId)
+
+    suspend fun getAnalysesForScan(scanId: Long): List<FindingAnalysisEntity> =
+        dao.getAnalysesForScan(scanId)
 }

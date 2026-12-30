@@ -6,6 +6,12 @@ import com.nucdroid.app.ai.FindingAnalysisPrompt
 import com.nucdroid.app.ai.NucleiKnowledge
 import com.nucdroid.app.ai.PromptCommandParser
 import com.nucdroid.app.data.AiSettings
+import com.nucdroid.app.data.local.FindingAnalysisEntity
+import com.nucdroid.app.data.local.FindingEntity
+import com.nucdroid.app.data.local.ScanEntity
+import com.nucdroid.app.report.ReportData
+import com.nucdroid.app.report.ReportFormat
+import com.nucdroid.app.report.ReportGenerator
 import com.nucdroid.app.data.NucleiSettings
 import com.nucdroid.app.ui.components.MarkdownBlock
 import com.nucdroid.app.ui.components.SimpleMarkdown
@@ -1169,6 +1175,278 @@ class CoreLogicTest {
             """{"choices":[{"message":{"content":"## Ringkasan\nAman"}}]}"""
         )
         assertEquals("## Ringkasan\nAman", ok.getOrNull())
+    }
+
+    @Test
+    fun simpleMarkdownSupportsItalicInlineCodeAndNumberedLists() {
+        val blocks = SimpleMarkdown.parse(
+            "Teks *miring* dan `kode` serta **tebal**.\n1. satu\n2. dua\n3. tiga"
+        )
+        assertEquals(4, blocks.size)
+        assertEquals(MarkdownBlock.Paragraph("Teks *miring* dan `kode` serta **tebal**."), blocks[0])
+        assertEquals(MarkdownBlock.Numbered(1, "satu"), blocks[1])
+        assertEquals(MarkdownBlock.Numbered(2, "dua"), blocks[2])
+        assertEquals(MarkdownBlock.Numbered(3, "tiga"), blocks[3])
+
+        val inline = SimpleMarkdown.parseInline("Teks *miring* dan `kode` serta **tebal**.")
+        assertEquals(
+            listOf(
+                com.nucdroid.app.ui.components.MarkdownInline.Text("Teks "),
+                com.nucdroid.app.ui.components.MarkdownInline.Italic("miring"),
+                com.nucdroid.app.ui.components.MarkdownInline.Text(" dan "),
+                com.nucdroid.app.ui.components.MarkdownInline.Code("kode"),
+                com.nucdroid.app.ui.components.MarkdownInline.Text(" serta "),
+                com.nucdroid.app.ui.components.MarkdownInline.Bold("tebal"),
+                com.nucdroid.app.ui.components.MarkdownInline.Text(".")
+            ),
+            inline
+        )
+        val annotated = SimpleMarkdown.inlineBold("Pakai `curl -X GET` untuk *uji* ini")
+        assertEquals("Pakai curl -X GET untuk uji ini", annotated.text)
+        assertFalse(annotated.text.contains("`"))
+    }
+
+    private fun sampleScan(
+        findingCount: Int = 2,
+        status: String = "COMPLETED"
+    ) = ScanEntity(
+        id = 1L,
+        target = "https://demo.testfire.net",
+        prompt = "Scan DAST",
+        command = "nuclei -dast -H 'Cookie: session=rahasia' -u https://demo.testfire.net",
+        createdAt = 1_798_000_000_000L,
+        findingCount = findingCount,
+        status = status,
+        presetId = "dast",
+        durationMs = 61_000L,
+        executedTemplates = 27,
+        httpConnections = 42,
+        templateVersion = "10.4.1"
+    )
+
+    private fun sampleFinding(
+        id: Long,
+        templateId: String = "reflected-xss",
+        templateName: String = "Reflected XSS",
+        severity: String = "medium",
+        matchedAt: String = "https://demo.testfire.net/search.jsp?query=test",
+        extracted: String = "",
+        rawJson: String = ""
+    ) = FindingEntity(
+        id = id,
+        scanId = 1L,
+        templateId = templateId,
+        templateName = templateName,
+        severity = severity,
+        matchedAt = matchedAt,
+        extracted = extracted,
+        curl = "curl -H 'Cookie: session=rahasia' -H 'Authorization: Bearer tokensecret123' " +
+            "'https://demo.testfire.net/search.jsp?query=%3Cscript%3Ealert(1)%3C/script%3E'",
+        description = "Cross-site scripting terdeteksi.",
+        reference = "https://owasp.org/www-community/attacks/xss/",
+        timestamp = "2026-12-30T06:17:57.43465109Z",
+        rawJson = rawJson.ifBlank {
+            """{"template-id":"reflected-xss","info":{"name":"Reflected XSS","severity":"medium"},""" +
+                """"matched-at":"https://demo.testfire.net/search.jsp?query=test",""" +
+                """"fuzzing-parameter":"query","fuzzing-payload":"<script>alert(1)</script>",""" +
+                """"request":"GET /search.jsp?query=test HTTP/1.1\r\nCookie: session=rahasia\r\n",""" +
+                """"file":"/data/user/0/com.nucdroid.app/files/home/templates/xss.yaml"}"""
+        }
+    )
+
+    private fun sampleReportData(
+        scan: ScanEntity,
+        findings: List<FindingEntity>,
+        analyses: List<FindingAnalysisEntity>
+    ) = ReportData(
+        scan = scan,
+        findings = findings,
+        analyses = analyses.associateBy { it.findingId },
+        generatedAt = 1_798_000_100_000L,
+        appVersion = "1.0.12",
+        apiKey = "sk-rahasia-12345"
+    )
+
+    @Test
+    fun htmlReportEscapesPayloadsIncludesAnalysisAndHidesSecrets() {
+        val findings = listOf(
+            sampleFinding(1),
+            sampleFinding(2, matchedAt = "https://demo.testfire.net/default.jsp?content=security.htm")
+        )
+        val analyses = listOf(
+            FindingAnalysisEntity(
+                findingId = 1,
+                analysis = "## Ringkasan\nIni **penting** dan *miring* serta `kode`.\n" +
+                    "1. satu\n2. dua\n```\n<script>alert(2)</script>\n```",
+                model = "gpt-4o-mini",
+                analyzedAt = 1_798_000_050_000L
+            )
+        )
+        val data = sampleReportData(sampleScan(), findings, analyses)
+        val html = ReportGenerator.generate(data, ReportFormat.HTML)
+
+        assertTrue(html.startsWith("<!DOCTYPE html>"))
+        assertTrue(html.contains("<meta name=\"viewport\""))
+        assertTrue(html.contains("@media print"))
+        assertTrue(html.contains("Laporan Pemindaian Keamanan"))
+        assertTrue(html.contains("NucDroid"))
+        assertTrue(html.contains("demo.testfire.net"))
+        assertTrue(html.contains("DAST"))
+        assertTrue(html.contains("10.4.1"))
+        assertTrue(html.contains("42"))
+        assertTrue(html.contains("1m 1s"))
+        assertTrue(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"))
+        assertFalse(html.contains("<script"))
+        assertFalse(html.contains("<script>alert(1)</script>"))
+        assertTrue(html.contains("&lt;script&gt;alert(2)&lt;/script&gt;"))
+        assertTrue(html.contains("<strong>penting</strong>"))
+        assertTrue(html.contains("<em>miring</em>"))
+        assertTrue(html.contains("<code>kode</code>"))
+        assertTrue(html.contains("<ol>"))
+        assertTrue(html.contains("<li>satu</li>"))
+        assertTrue(html.contains("Analisis AI belum dibuat untuk temuan ini."))
+        assertTrue(html.contains("gpt-4o-mini"))
+        assertTrue(html.contains("Catatan"))
+        assertTrue(html.contains("izin tertulis"))
+        assertFalse(html.contains("sk-rahasia-12345"))
+        assertFalse(html.contains("session=rahasia"))
+        assertFalse(html.contains("Cookie: session"))
+        assertFalse(html.contains("tokensecret123"))
+        assertFalse(html.contains("/data/user/0"))
+    }
+
+    @Test
+    fun markdownAndJsonReportsAreCompleteAndSafe() {
+        val findings = listOf(
+            sampleFinding(1),
+            sampleFinding(2, matchedAt = "https://demo.testfire.net/default.jsp?content=security.htm")
+        )
+        val analyses = listOf(
+            FindingAnalysisEntity(
+                findingId = 1,
+                analysis = "## Ringkasan\nAnalisis lengkap dengan `payload` dan *catatan*.",
+                model = "gpt-4o-mini",
+                analyzedAt = 1_798_000_050_000L
+            )
+        )
+        val data = sampleReportData(sampleScan(), findings, analyses)
+
+        val md = ReportGenerator.generate(data, ReportFormat.MARKDOWN)
+        assertTrue(md.startsWith("# Laporan Pemindaian Keamanan"))
+        assertTrue(md.contains("## Informasi Scan"))
+        assertTrue(md.contains("| MEDIUM | 2 |"))
+        assertTrue(md.contains("### 1. [MEDIUM] Reflected XSS"))
+        assertTrue(md.contains("```"))
+        assertTrue(md.contains("Analisis lengkap dengan `payload` dan *catatan*."))
+        assertTrue(md.contains("Analisis AI belum dibuat untuk temuan ini."))
+        assertFalse(md.contains("sk-rahasia-12345"))
+        assertFalse(md.contains("session=rahasia"))
+        assertFalse(md.contains("/data/user/0"))
+
+        val jsonText = ReportGenerator.generate(data, ReportFormat.JSON)
+        assertTrue(jsonText.contains("\n  \"metadata\""))
+        val root = JSONObject(jsonText)
+        assertEquals("NucDroid", root.getJSONObject("metadata").getString("application"))
+        assertEquals("https://demo.testfire.net", root.getJSONObject("metadata").getString("target"))
+        assertEquals("10.4.1", root.getJSONObject("metadata").getString("template_version"))
+        assertEquals(2, root.getJSONObject("severity_summary").getInt("medium"))
+        val array = root.getJSONArray("findings")
+        assertEquals(2, array.length())
+        val first = array.getJSONObject(0)
+        assertEquals("reflected-xss", first.getString("template_id"))
+        assertEquals("query", first.getString("parameter"))
+        assertEquals("<script>alert(1)</script>", first.getString("payload"))
+        assertEquals("gpt-4o-mini", first.getJSONObject("ai_analysis").getString("model"))
+        assertTrue(first.getJSONObject("ai_analysis").getString("content").contains("Ringkasan"))
+        assertFalse(first.has("ai_analysis") && array.getJSONObject(1).has("ai_analysis"))
+        val raw = first.getJSONObject("nuclei_raw")
+        assertEquals("reflected-xss", raw.getString("template-id"))
+        assertTrue(raw.getString("request").contains("Cookie: [REDACTED]"))
+        assertEquals("[path internal disembunyikan]", raw.getString("file"))
+        assertFalse(jsonText.contains("sk-rahasia-12345"))
+        assertFalse(jsonText.contains("session=rahasia"))
+        assertFalse(jsonText.contains("tokensecret123"))
+    }
+
+    @Test
+    fun reportGroupsMatchersAndHandlesZeroFindings() {
+        val grouped = listOf(
+            sampleFinding(
+                1,
+                templateId = "http-missing-security-headers",
+                templateName = "HTTP Missing Security Headers",
+                severity = "info",
+                matchedAt = "https://demo.testfire.net/",
+                extracted = "matcher: content-security-policy"
+            ),
+            sampleFinding(
+                2,
+                templateId = "http-missing-security-headers",
+                templateName = "HTTP Missing Security Headers",
+                severity = "info",
+                matchedAt = "https://demo.testfire.net/",
+                extracted = "matcher: x-frame-options"
+            )
+        )
+        val groupedHtml = ReportGenerator.generate(
+            sampleReportData(sampleScan(findingCount = 2), grouped, emptyList()),
+            ReportFormat.HTML
+        )
+        assertTrue(groupedHtml.contains("Matcher (2):"))
+        assertTrue(groupedHtml.contains("content-security-policy"))
+        assertTrue(groupedHtml.contains("x-frame-options"))
+
+        val zero = sampleReportData(sampleScan(findingCount = 0, status = "COMPLETED"), emptyList(), emptyList())
+        val zeroHtml = ReportGenerator.generate(zero, ReportFormat.HTML)
+        assertTrue(zeroHtml.contains("Tidak ada temuan"))
+        assertTrue(zeroHtml.contains("bukan berarti target aman"))
+        assertTrue(zeroHtml.contains("| <span class=\"badge sev-medium\">MEDIUM</span></td><td>0</td>") || zeroHtml.contains("MEDIUM</span></td><td>0"))
+
+        val zeroJson = JSONObject(ReportGenerator.generate(zero, ReportFormat.JSON))
+        assertEquals(0, zeroJson.getJSONArray("findings").length())
+        assertTrue(zeroJson.getString("note").contains("bukan berarti target aman"))
+
+        val zeroMd = ReportGenerator.generate(zero, ReportFormat.MARKDOWN)
+        assertTrue(zeroMd.contains("Tidak ada temuan"))
+        assertTrue(zeroMd.contains("bukan berarti target aman"))
+    }
+
+    @Test
+    fun reportFileNameFollowsHostAndTimestampPattern() {
+        val calendar = java.util.Calendar.getInstance()
+        calendar.set(2026, java.util.Calendar.DECEMBER, 30, 15, 1, 0)
+        calendar.set(java.util.Calendar.MILLISECOND, 0)
+        val scan = sampleScan()
+        assertEquals(
+            "NucDroid_demo.testfire.net_20261230_1501.html",
+            ReportGenerator.defaultFileName(scan, ReportFormat.HTML, calendar.timeInMillis)
+        )
+        assertEquals(
+            "NucDroid_demo.testfire.net_20261230_1501.md",
+            ReportGenerator.defaultFileName(scan, ReportFormat.MARKDOWN, calendar.timeInMillis)
+        )
+        assertEquals(
+            "NucDroid_demo.testfire.net_20261230_1501.json",
+            ReportGenerator.defaultFileName(scan, ReportFormat.JSON, calendar.timeInMillis)
+        )
+        assertEquals(
+            "NucDroid_example.com_20261230_1501.html",
+            ReportGenerator.defaultFileName(
+                scan.copy(target = "https://example.com:8443/path"),
+                ReportFormat.HTML,
+                calendar.timeInMillis
+            )
+        )
+    }
+
+    @Test
+    fun reportGeneratorRefusesContentContainingApiKey() {
+        val finding = sampleFinding(1, rawJson = """{"x":"sk-rahasia-12345"}""")
+        val data = sampleReportData(sampleScan(), listOf(finding), emptyList())
+        // Sanitizer mengganti API key lebih dulu sehingga laporan tetap aman.
+        val html = ReportGenerator.generate(data, ReportFormat.HTML)
+        assertFalse(html.contains("sk-rahasia-12345"))
+        assertTrue(html.contains("[REDACTED]"))
     }
 
     private fun startHttpServer(

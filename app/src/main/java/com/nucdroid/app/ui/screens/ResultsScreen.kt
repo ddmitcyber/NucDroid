@@ -10,10 +10,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -43,7 +44,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,16 +64,23 @@ import com.nucdroid.app.ai.FindingAnalysisPrompt
 import com.nucdroid.app.data.ExportUtils
 import com.nucdroid.app.data.local.FindingAnalysisEntity
 import com.nucdroid.app.data.local.FindingEntity
+import com.nucdroid.app.data.local.ScanEntity
 import com.nucdroid.app.nuclei.NucleiOutputParser
+import com.nucdroid.app.report.ReportExporter
+import com.nucdroid.app.report.ReportFormat
+import com.nucdroid.app.report.SavedReport
 import com.nucdroid.app.ui.components.AnalysisMarkdown
 import com.nucdroid.app.ui.components.EmptyState
 import com.nucdroid.app.ui.components.MessageBanner
 import com.nucdroid.app.ui.components.NeonButton
 import com.nucdroid.app.ui.components.NeonCard
 import com.nucdroid.app.ui.components.NeonOutlineButton
+import com.nucdroid.app.ui.components.ReportFormatDialog
+import com.nucdroid.app.ui.components.SavedReportDialog
 import com.nucdroid.app.ui.components.ScreenHeader
 import com.nucdroid.app.ui.components.SeverityBadge
 import com.nucdroid.app.ui.components.SmallActionChip
+import com.nucdroid.app.ui.components.rememberReportSaver
 import com.nucdroid.app.ui.components.StatusBadge
 import com.nucdroid.app.ui.components.neonTextFieldColors
 import com.nucdroid.app.ui.formatFindingTimestamp
@@ -93,7 +100,6 @@ import com.nucdroid.app.viewmodel.FindingGroup
 import com.nucdroid.app.viewmodel.NucDroidViewModelFactory
 import com.nucdroid.app.viewmodel.ResultsViewModel
 import com.nucdroid.app.viewmodel.matcherLabel
-import kotlinx.coroutines.launch
 
 private val SEVERITY_FILTERS = listOf(
     null to "Semua",
@@ -118,6 +124,12 @@ fun ResultsScreen(
         (ui.scans.maxByOrNull { it.createdAt } ?: ui.scans.maxByOrNull { it.id })?.id
     }
     val isLatestSession = !ui.showingAll && latestScanId != null && ui.activeScan?.id == latestScanId
+    var reportScan by remember { mutableStateOf<ScanEntity?>(null) }
+    var savedReport by remember { mutableStateOf<SavedReport?>(null) }
+    val reportSaver = rememberReportSaver(
+        onSaved = { savedReport = it },
+        onError = { }
+    )
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -177,6 +189,16 @@ fun ResultsScreen(
                     )
                 }
             }
+        }
+
+        item {
+            NeonOutlineButton(
+                text = "EXPORT LAPORAN",
+                onClick = { ui.activeScan?.let { reportScan = it } },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = ui.activeScan != null,
+                icon = Icons.Default.Description
+            )
         }
 
         if (ui.batchState.isRunning || ui.batchState.message != null) {
@@ -387,6 +409,34 @@ fun ResultsScreen(
                 Toast.makeText(context, "Prompt tersalin", Toast.LENGTH_SHORT).show()
                 viewModel.dismissNoApiKey()
             }
+        )
+    }
+
+    reportScan?.let { scan ->
+        ReportFormatDialog(
+            scan = scan,
+            onDismiss = { reportScan = null },
+            onSelect = { format ->
+                reportScan = null
+                val findings = ui.all
+                val ids = findings.map { it.id }.toSet()
+                val analyses = ui.analyses.values.filter { it.findingId in ids }
+                val data = ReportExporter.buildData(
+                    context = context,
+                    scan = scan,
+                    findings = findings,
+                    analyses = analyses
+                )
+                reportSaver.save(format, data)
+            }
+        )
+    }
+
+    savedReport?.let { saved ->
+        SavedReportDialog(
+            saved = saved,
+            onShare = { ReportExporter.shareSaved(context, saved) },
+            onDismiss = { savedReport = null }
         )
     }
 }
@@ -617,7 +667,6 @@ private fun FindingDetailDialog(
     onCopyAnalysis: () -> Unit
 ) {
     val scrollState = rememberScrollState()
-    val scope = rememberCoroutineScope()
     val isRunning = run?.isAnalyzing == true
     val analysisError = run?.takeIf { !it.isAnalyzing }?.error
     val phaseText = run?.phase.orEmpty().ifBlank { "Membaca temuan..." }
@@ -629,8 +678,8 @@ private fun FindingDetailDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp)
-                .heightIn(max = 720.dp),
+                .padding(12.dp)
+                .fillMaxHeight(0.94f),
             shape = RoundedCornerShape(20.dp),
             color = SurfaceVariantDark,
             border = BorderStroke(1.dp, BorderGreen)
@@ -676,7 +725,7 @@ private fun FindingDetailDialog(
                 }
                 Column(
                     modifier = Modifier
-                        .weight(1f, fill = false)
+                        .weight(1f)
                         .verticalScroll(scrollState)
                 ) {
                     if (isRunning || analysis != null || analysisError != null) {
@@ -732,20 +781,12 @@ private fun FindingDetailDialog(
                             Spacer(Modifier.height(8.dp))
                             AnalysisMarkdown(markdown = analysis.analysis)
                             Spacer(Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                NeonOutlineButton(
-                                    text = "Analisis Ulang",
-                                    onClick = onReanalyze,
-                                    modifier = Modifier.weight(1f),
-                                    icon = Icons.Default.AutoAwesome
-                                )
-                                NeonOutlineButton(
-                                    text = "Copy Analisis",
-                                    onClick = onCopyAnalysis,
-                                    modifier = Modifier.weight(1f),
-                                    icon = Icons.Default.ContentCopy
-                                )
-                            }
+                            NeonOutlineButton(
+                                text = "Copy Analisis",
+                                onClick = onCopyAnalysis,
+                                modifier = Modifier.fillMaxWidth(),
+                                icon = Icons.Default.ContentCopy
+                            )
                         } else if (analysisError != null) {
                             Text(
                                 text = analysisError,
@@ -832,10 +873,8 @@ private fun FindingDetailDialog(
                         icon = Icons.Default.AutoAwesome
                     )
                     analysis != null -> NeonButton(
-                        text = "Lihat Analisis AI",
-                        onClick = {
-                            scope.launch { scrollState.animateScrollTo(0) }
-                        },
+                        text = "Analisis Ulang",
+                        onClick = onReanalyze,
                         modifier = Modifier.fillMaxWidth(),
                         icon = Icons.Default.AutoAwesome
                     )

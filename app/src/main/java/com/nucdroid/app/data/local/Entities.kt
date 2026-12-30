@@ -1,5 +1,6 @@
 package com.nucdroid.app.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -13,7 +14,17 @@ data class ScanEntity(
     val command: String,
     val createdAt: Long,
     val findingCount: Int,
-    val status: String
+    val status: String,
+    @ColumnInfo(defaultValue = "''")
+    val presetId: String = "",
+    @ColumnInfo(defaultValue = "0")
+    val durationMs: Long = 0,
+    @ColumnInfo(defaultValue = "0")
+    val executedTemplates: Int = 0,
+    @ColumnInfo(defaultValue = "0")
+    val httpConnections: Int = 0,
+    @ColumnInfo(defaultValue = "''")
+    val templateVersion: String = ""
 )
 
 @Entity(

@@ -41,6 +41,20 @@ interface ScanDao {
     @Query("SELECT COUNT(*) FROM findings WHERE scanId = :scanId")
     suspend fun countFindings(scanId: Long): Int
 
+    @Query(
+        "SELECT * FROM findings WHERE scanId = :scanId ORDER BY " +
+            "CASE LOWER(severity) " +
+            "WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 " +
+            "WHEN 'low' THEN 3 WHEN 'info' THEN 4 ELSE 5 END, id DESC"
+    )
+    suspend fun getFindingsForScan(scanId: Long): List<FindingEntity>
+
+    @Query(
+        "SELECT a.* FROM finding_analyses a " +
+            "INNER JOIN findings f ON f.id = a.findingId WHERE f.scanId = :scanId"
+    )
+    suspend fun getAnalysesForScan(scanId: Long): List<FindingAnalysisEntity>
+
     @Query("SELECT * FROM finding_analyses")
     fun observeAnalyses(): Flow<List<FindingAnalysisEntity>>
 

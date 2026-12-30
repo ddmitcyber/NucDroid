@@ -36,6 +36,10 @@ object NucleiOutputParser {
         "http connections:\\s*(\\d+)",
         RegexOption.IGNORE_CASE
     )
+    private val templatesVersionRegex = Regex(
+        "Nuclei Templates Version:\\s*v?([0-9][^\\s]*)",
+        RegexOption.IGNORE_CASE
+    )
 
     /**
      * Jumlah koneksi HTTP dari log akhir Nuclei, mis.
@@ -43,6 +47,10 @@ object NucleiOutputParser {
      */
     fun parseHttpConnections(line: String): Int? =
         httpConnectionsRegex.find(line)?.groupValues?.get(1)?.toIntOrNull()
+
+    /** Versi template Nuclei dari log startup, mis. "[INF] Nuclei Templates Version: v10.4.1". */
+    fun parseTemplatesVersion(line: String): String? =
+        templatesVersionRegex.find(line)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
 
     /**
      * Jumlah template yang benar-benar dieksekusi Nuclei, diambil dari baris

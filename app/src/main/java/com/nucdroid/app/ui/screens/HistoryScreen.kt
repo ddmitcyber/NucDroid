@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -34,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import android.widget.Toast
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,11 +48,17 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nucdroid.app.data.local.ScanEntity
+import com.nucdroid.app.report.ReportExporter
+import com.nucdroid.app.report.ReportFormat
+import com.nucdroid.app.report.SavedReport
 import com.nucdroid.app.ui.components.EmptyState
 import com.nucdroid.app.ui.components.NeonCard
 import com.nucdroid.app.ui.components.NeonOutlineButton
+import com.nucdroid.app.ui.components.ReportFormatDialog
+import com.nucdroid.app.ui.components.SavedReportDialog
 import com.nucdroid.app.ui.components.ScreenHeader
 import com.nucdroid.app.ui.components.StatusBadge
+import com.nucdroid.app.ui.components.rememberReportSaver
 import com.nucdroid.app.ui.formatTimestamp
 import com.nucdroid.app.ui.theme.BorderGreen
 import com.nucdroid.app.ui.theme.CriticalRed
@@ -73,6 +81,13 @@ fun HistoryScreen(
     val viewModel: HistoryViewModel = viewModel(factory = factory)
     val scans by viewModel.scans.collectAsStateWithLifecycle()
     var pendingDelete by remember { mutableStateOf<ScanEntity?>(null) }
+    var reportScan by remember { mutableStateOf<ScanEntity?>(null) }
+    var savedReport by remember { mutableStateOf<SavedReport?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val reportSaver = rememberReportSaver(
+        onSaved = { savedReport = it },
+        onError = { }
+    )
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -111,10 +126,36 @@ fun HistoryScreen(
                     onRescan = {
                         viewModel.rescan(scan) { onRescanReady() }
                     },
-                    onDelete = { pendingDelete = scan }
+                    onDelete = { pendingDelete = scan },
+                    onExport = { reportScan = scan }
                 )
             }
         }
+    }
+
+    reportScan?.let { scan ->
+        ReportFormatDialog(
+            scan = scan,
+            onDismiss = { reportScan = null },
+            onSelect = { format ->
+                reportScan = null
+                viewModel.loadReportData(
+                    scan = scan,
+                    onLoaded = { data -> reportSaver.save(format, data) },
+                    onError = { message ->
+                        Toast.makeText(context, "Gagal memuat laporan: $message", Toast.LENGTH_LONG).show()
+                    }
+                )
+            }
+        )
+    }
+
+    savedReport?.let { saved ->
+        SavedReportDialog(
+            saved = saved,
+            onShare = { ReportExporter.shareSaved(context, saved) },
+            onDismiss = { savedReport = null }
+        )
     }
 
     pendingDelete?.let { scan ->
@@ -165,7 +206,8 @@ private fun HistoryCard(
     scan: ScanEntity,
     onOpen: () -> Unit,
     onRescan: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onExport: () -> Unit
 ) {
     val statusColor = when (scan.status.uppercase()) {
         "COMPLETED" -> NeonGreen
@@ -259,5 +301,12 @@ private fun HistoryCard(
                 icon = Icons.Default.Refresh
             )
         }
+        Spacer(Modifier.height(8.dp))
+        NeonOutlineButton(
+            text = "EXPORT LAPORAN",
+            onClick = onExport,
+            modifier = Modifier.fillMaxWidth(),
+            icon = Icons.Default.Description
+        )
     }
 }
