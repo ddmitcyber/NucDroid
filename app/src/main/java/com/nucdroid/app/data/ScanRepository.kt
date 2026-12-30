@@ -1,5 +1,6 @@
 package com.nucdroid.app.data
 
+import com.nucdroid.app.data.local.FindingAnalysisEntity
 import com.nucdroid.app.data.local.FindingEntity
 import com.nucdroid.app.data.local.ScanDao
 import com.nucdroid.app.data.local.ScanEntity
@@ -36,4 +37,10 @@ class ScanRepository(private val dao: ScanDao) {
     }
 
     suspend fun deleteScan(scanId: Long) = dao.deleteScan(scanId)
+
+    fun observeAnalyses(): Flow<List<FindingAnalysisEntity>> = dao.observeAnalyses()
+
+    suspend fun getAnalysis(findingId: Long): FindingAnalysisEntity? = dao.getAnalysis(findingId)
+
+    suspend fun saveAnalysis(analysis: FindingAnalysisEntity) = dao.upsertAnalysis(analysis)
 }

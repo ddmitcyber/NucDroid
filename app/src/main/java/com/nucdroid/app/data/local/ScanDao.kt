@@ -2,6 +2,7 @@ package com.nucdroid.app.data.local
 
 import androidx.room.Dao
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
@@ -39,6 +40,18 @@ interface ScanDao {
 
     @Query("SELECT COUNT(*) FROM findings WHERE scanId = :scanId")
     suspend fun countFindings(scanId: Long): Int
+
+    @Query("SELECT * FROM finding_analyses")
+    fun observeAnalyses(): Flow<List<FindingAnalysisEntity>>
+
+    @Query("SELECT * FROM finding_analyses WHERE findingId = :findingId LIMIT 1")
+    suspend fun getAnalysis(findingId: Long): FindingAnalysisEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAnalysis(analysis: FindingAnalysisEntity)
+
+    @Query("DELETE FROM finding_analyses WHERE findingId = :findingId")
+    suspend fun deleteAnalysis(findingId: Long)
 
     @Transaction
     suspend fun insertScanWithFindings(scan: ScanEntity, findings: List<ParsedFinding>): Long {

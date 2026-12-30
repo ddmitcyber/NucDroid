@@ -1,9 +1,16 @@
 package com.nucdroid.app
 
+import com.nucdroid.app.ai.AiClient
 import com.nucdroid.app.ai.CommandValidator
+import com.nucdroid.app.ai.FindingAnalysisPrompt
 import com.nucdroid.app.ai.NucleiKnowledge
 import com.nucdroid.app.ai.PromptCommandParser
+import com.nucdroid.app.data.AiSettings
 import com.nucdroid.app.data.NucleiSettings
+import com.nucdroid.app.ui.components.MarkdownBlock
+import com.nucdroid.app.ui.components.SimpleMarkdown
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import com.nucdroid.app.nuclei.DastCrawler
 import com.nucdroid.app.nuclei.DastHttpFetcher
 import com.nucdroid.app.nuclei.DastHttpResponse
@@ -974,6 +981,246 @@ class CoreLogicTest {
             server.close()
             thread.join(1000)
         }
+    }
+
+    @Test
+    fun analysisPromptContainsExactStructureAndFindingData() {
+        val rawJson = """{"fuzzing-parameter":"query","fuzzing-payload":"<script>alert(1)</script>","is_fuzzing_result":true}"""
+        val finding = com.nucdroid.app.data.local.FindingEntity(
+            id = 7L,
+            scanId = 1L,
+            templateId = "reflected-xss",
+            templateName = "Reflected XSS",
+            severity = "medium",
+            matchedAt = "https://demo.testfire.net/search.jsp?query=test",
+            extracted = "",
+            curl = "curl -X GET https://demo.testfire.net/search.jsp?query=%3Cscript%3Ealert(1)%3C/script%3E",
+            description = "Cross-site scripting terdeteksi.",
+            reference = "https://owasp.org/xss",
+            timestamp = "2026-12-30T06:17:57Z",
+            rawJson = rawJson
+        )
+        val prompt = FindingAnalysisPrompt.buildUserPrompt(finding)
+        assertTrue(prompt.startsWith("Jelaskan temuan ini dengan struktur persis:"))
+        listOf(
+            "## Ringkasan",
+            "## Dampak",
+            "## Bukti dari Scan",
+            "## Cara Reproduksi",
+            "## Cara Memperbaiki",
+            "## Kemungkinan False Positive"
+        ).forEach { assertTrue("Struktur hilang: $it", prompt.contains(it)) }
+        assertTrue(prompt.contains("- Template: reflected-xss"))
+        assertTrue(prompt.contains("- Nama: Reflected XSS"))
+        assertTrue(prompt.contains("- Severity: medium"))
+        assertTrue(prompt.contains("- Target: demo.testfire.net"))
+        assertTrue(prompt.contains("- URL terdampak: https://demo.testfire.net/search.jsp?query=test"))
+        assertTrue(prompt.contains("- Parameter: query"))
+        assertTrue(prompt.contains("- Payload: <script>alert(1)</script>"))
+        assertTrue(prompt.contains("- Deskripsi template: Cross-site scripting terdeteksi."))
+        assertTrue(prompt.contains("- Referensi: https://owasp.org/xss"))
+        assertTrue(prompt.contains("Curl reproduksi dari Nuclei"))
+        assertTrue(prompt.length <= FindingAnalysisPrompt.MAX_PROMPT_CHARS)
+        assertEquals(
+            "Kamu adalah analis keamanan aplikasi web. Jelaskan temuan scanner berikut dalam Bahasa Indonesia yang jelas untuk pemula yang sedang belajar pentest. Jangan mengarang bukti yang tidak ada di data. Kalau data tidak cukup untuk memastikan kerentanan, katakan terus terang dan jelaskan cara memastikannya. Hanya bahas target yang sudah diuji pengguna, jangan beri instruksi menyerang target lain.",
+            FindingAnalysisPrompt.SYSTEM_PROMPT
+        )
+    }
+
+    @Test
+    fun analysisPromptSkipsEmptyFieldsAndTruncatesToLimit() {
+        val finding = com.nucdroid.app.data.local.FindingEntity(
+            id = 8L,
+            scanId = 1L,
+            templateId = "xss",
+            templateName = "XSS",
+            severity = "medium",
+            matchedAt = "https://example.com/a",
+            extracted = "",
+            curl = "",
+            description = "A".repeat(7000),
+            reference = "",
+            timestamp = "",
+            rawJson = "{}"
+        )
+        val prompt = FindingAnalysisPrompt.buildUserPrompt(finding)
+        assertTrue(prompt.length <= 4000)
+        assertTrue(prompt.contains("..."))
+        assertTrue(prompt.contains("- Template: xss"))
+        assertFalse(prompt.contains("- Parameter:"))
+        assertFalse(prompt.contains("- Payload:"))
+        assertFalse(prompt.contains("- Referensi:"))
+        assertFalse(prompt.contains("- Curl reproduksi"))
+    }
+
+    @Test
+    fun simpleMarkdownParsesHeadingsBulletsBoldAndCode() {
+        val blocks = SimpleMarkdown.parse(
+            "## Ringkasan\nIni **penting** untuk dicek.\n- satu\n- dua\n```\ncurl https://example.com\n```\nPenutup."
+        )
+        assertEquals(6, blocks.size)
+        assertEquals(MarkdownBlock.Heading("Ringkasan"), blocks[0])
+        assertEquals(MarkdownBlock.Paragraph("Ini **penting** untuk dicek."), blocks[1])
+        assertEquals(MarkdownBlock.Bullet("satu"), blocks[2])
+        assertEquals(MarkdownBlock.Bullet("dua"), blocks[3])
+        assertEquals(MarkdownBlock.Code("curl https://example.com"), blocks[4])
+        assertEquals(MarkdownBlock.Paragraph("Penutup."), blocks[5])
+        val bold = SimpleMarkdown.inlineBold("Ini **penting** sekali")
+        assertEquals("Ini penting sekali", bold.text)
+        assertTrue(bold.spanStyles.isNotEmpty())
+    }
+
+    @Test
+    fun errorSanitizerRemovesApiKeyAndBearerToken() {
+        val sanitized = AiClient.sanitize(
+            "HTTP 401: key sk-rahasia123 ditolak, Authorization: Bearer sk-rahasia123",
+            "sk-rahasia123"
+        )
+        assertFalse(sanitized.contains("sk-rahasia123"))
+        assertTrue(sanitized.contains("***"))
+    }
+
+    @Test
+    fun aiClientSendsOpenAiCompatibleRequestForTestConnection() {
+        var path = ""
+        var auth = ""
+        var requestBody = ""
+        val (server, serverThread) = startHttpServer(
+            status = 200,
+            responseBody = """{"choices":[{"message":{"role":"assistant","content":"OK"}}]}"""
+        ) { requestPath, headers, body ->
+            path = requestPath
+            auth = headers["authorization"].orEmpty()
+            requestBody = body
+        }
+        try {
+            val client = AiClient()
+            val settings = AiSettings(
+                baseUrl = "http://127.0.0.1:${server.localPort}/v1",
+                apiKey = "sk-test-secret",
+                model = "gpt-4o-mini"
+            )
+            val result = runBlocking { client.testConnection(settings) }
+            assertTrue(result.exceptionOrNull()?.message, result.isSuccess)
+            assertEquals("OK", result.getOrNull())
+            assertEquals("/v1/chat/completions", path)
+            assertEquals("Bearer sk-test-secret", auth)
+            val json = JSONObject(requestBody)
+            assertEquals("gpt-4o-mini", json.getString("model"))
+            assertEquals(false, json.getBoolean("stream"))
+            val messages = json.getJSONArray("messages")
+            assertEquals(2, messages.length())
+            assertEquals("system", messages.getJSONObject(0).getString("role"))
+            assertEquals("user", messages.getJSONObject(1).getString("role"))
+            assertEquals("Balas dengan kata OK", messages.getJSONObject(1).getString("content"))
+        } finally {
+            server.close()
+            serverThread.join(1000)
+        }
+    }
+
+    @Test
+    fun aiClientMapsErrorsAndNeverLeaksApiKey() {
+        fun runWithResponse(status: Int, body: String): Result<String> {
+            val (server, serverThread) = startHttpServer(status, body) { _, _, _ -> }
+            return try {
+                val client = AiClient()
+                val settings = AiSettings(
+                    baseUrl = "http://127.0.0.1:${server.localPort}/v1",
+                    apiKey = "sk-test-secret",
+                    model = "gpt-4o-mini"
+                )
+                runBlocking {
+                    client.completeChat("system", "user", settings)
+                }
+            } finally {
+                server.close()
+                serverThread.join(1000)
+            }
+        }
+
+        val unauthorized = runWithResponse(
+            401,
+            """{"error":{"message":"invalid key sk-test-secret"}}"""
+        )
+        assertEquals(
+            "API Key ditolak server. Cek lagi di Settings.",
+            unauthorized.exceptionOrNull()?.message
+        )
+
+        val notFound = runWithResponse(404, """{"error":{"message":"model not found"}}""")
+        assertTrue(notFound.exceptionOrNull()?.message.orEmpty().contains("Model 'gpt-4o-mini'"))
+        assertTrue(notFound.exceptionOrNull()?.message.orEmpty().contains("404"))
+
+        val rateLimited = runWithResponse(429, """{"error":{"message":"too many"}}""")
+        assertEquals(
+            "Terlalu banyak request, tunggu sebentar.",
+            rateLimited.exceptionOrNull()?.message
+        )
+
+        val invalidJson = runWithResponse(200, "bukan json sk-test-secret")
+        val invalidMessage = invalidJson.exceptionOrNull()?.message.orEmpty()
+        assertTrue(invalidMessage.contains("Respons AI bukan JSON valid"))
+        assertTrue(invalidMessage.contains("bukan json"))
+        assertFalse(invalidMessage.contains("sk-test-secret"))
+
+        val ok = runWithResponse(
+            200,
+            """{"choices":[{"message":{"content":"## Ringkasan\nAman"}}]}"""
+        )
+        assertEquals("## Ringkasan\nAman", ok.getOrNull())
+    }
+
+    private fun startHttpServer(
+        status: Int,
+        responseBody: String,
+        onRequest: (path: String, headers: Map<String, String>, body: String) -> Unit
+    ): Pair<ServerSocket, Thread> {
+        val server = ServerSocket(0)
+        val worker = thread {
+            try {
+                server.accept().use { socket ->
+                    val input = socket.getInputStream()
+                    val rawHeaders = readHeader(input)
+                    val lines = rawHeaders.split("\r\n")
+                    val path = lines.firstOrNull().orEmpty().split(" ").getOrNull(1).orEmpty()
+                    val headers = lines.drop(1)
+                        .filter { it.contains(":") }
+                        .associate { line ->
+                            line.substringBefore(":").trim().lowercase() to
+                                line.substringAfter(":").trim()
+                        }
+                    val length = headers["content-length"]?.toIntOrNull() ?: 0
+                    val bodyBytes = ByteArray(length)
+                    var read = 0
+                    while (read < length) {
+                        val chunk = input.read(bodyBytes, read, length - read)
+                        if (chunk < 0) break
+                        read += chunk
+                    }
+                    val body = String(bodyBytes, 0, read, Charsets.UTF_8)
+                    onRequest(path, headers, body)
+                    val responseBytes = responseBody.toByteArray(Charsets.UTF_8)
+                    val reason = when (status) {
+                        200 -> "OK"
+                        401 -> "Unauthorized"
+                        404 -> "Not Found"
+                        429 -> "Too Many Requests"
+                        else -> "Error"
+                    }
+                    val head = "HTTP/1.1 $status $reason\r\n" +
+                        "Content-Type: application/json\r\n" +
+                        "Content-Length: ${responseBytes.size}\r\n" +
+                        "Connection: close\r\n\r\n"
+                    val output = socket.getOutputStream()
+                    output.write(head.toByteArray(Charsets.US_ASCII))
+                    output.write(responseBytes)
+                    output.flush()
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return server to worker
     }
 
     private class FakeDastFetcher(

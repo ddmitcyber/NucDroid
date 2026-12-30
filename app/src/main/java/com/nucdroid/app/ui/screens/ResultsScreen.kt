@@ -34,6 +34,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -42,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,10 +60,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.nucdroid.app.ai.FindingAnalysisPrompt
 import com.nucdroid.app.data.ExportUtils
+import com.nucdroid.app.data.local.FindingAnalysisEntity
 import com.nucdroid.app.data.local.FindingEntity
 import com.nucdroid.app.nuclei.NucleiOutputParser
+import com.nucdroid.app.ui.components.AnalysisMarkdown
 import com.nucdroid.app.ui.components.EmptyState
+import com.nucdroid.app.ui.components.MessageBanner
 import com.nucdroid.app.ui.components.NeonButton
 import com.nucdroid.app.ui.components.NeonCard
 import com.nucdroid.app.ui.components.NeonOutlineButton
@@ -81,11 +87,13 @@ import com.nucdroid.app.ui.theme.SurfaceVariantDark
 import com.nucdroid.app.ui.theme.TextMuted
 import com.nucdroid.app.ui.theme.TextPrimary
 import com.nucdroid.app.ui.theme.TextSecondary
-import com.nucdroid.app.viewmodel.AnalysisState
+import com.nucdroid.app.viewmodel.BatchAiState
+import com.nucdroid.app.viewmodel.FindingAnalysisRun
 import com.nucdroid.app.viewmodel.FindingGroup
 import com.nucdroid.app.viewmodel.NucDroidViewModelFactory
 import com.nucdroid.app.viewmodel.ResultsViewModel
 import com.nucdroid.app.viewmodel.matcherLabel
+import kotlinx.coroutines.launch
 
 private val SEVERITY_FILTERS = listOf(
     null to "Semua",
@@ -97,12 +105,19 @@ private val SEVERITY_FILTERS = listOf(
 )
 
 @Composable
-fun ResultsScreen(factory: NucDroidViewModelFactory) {
+fun ResultsScreen(
+    factory: NucDroidViewModelFactory,
+    onOpenSettings: () -> Unit = {}
+) {
     val viewModel: ResultsViewModel = viewModel(factory = factory)
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var expanded by remember { mutableStateOf(setOf<String>()) }
+    val latestScanId = remember(ui.scans) {
+        (ui.scans.maxByOrNull { it.createdAt } ?: ui.scans.maxByOrNull { it.id })?.id
+    }
+    val isLatestSession = !ui.showingAll && latestScanId != null && ui.activeScan?.id == latestScanId
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -145,18 +160,30 @@ fun ResultsScreen(factory: NucDroidViewModelFactory) {
                     enabled = ui.filtered.isNotEmpty(),
                     icon = Icons.Default.Download
                 )
-                NeonOutlineButton(
-                    text = "ANALYZE WITH AI",
-                    onClick = {
-                        viewModel.analyzeFindings(
-                            ui.filtered,
-                            "Analisis ${ui.filtered.size} temuan"
-                        )
-                    },
-                    modifier = Modifier.weight(1f),
-                    enabled = ui.filtered.isNotEmpty() && !ui.analysis.isAnalyzing,
-                    loading = ui.analysis.isAnalyzing,
-                    icon = Icons.Default.AutoAwesome
+                if (isLatestSession) {
+                    NeonOutlineButton(
+                        text = if (ui.batchState.isRunning) {
+                            "Menganalisis ${ui.batchState.current} dari ${ui.batchState.total}..."
+                        } else {
+                            "Analisis Semua dengan AI"
+                        },
+                        onClick = viewModel::analyzeAllWithAi,
+                        modifier = Modifier.weight(1f),
+                        enabled = ui.all.isNotEmpty() &&
+                            !ui.batchState.isRunning &&
+                            !ui.analysisRun.isAnalyzing,
+                        loading = ui.batchState.isRunning,
+                        icon = Icons.Default.AutoAwesome
+                    )
+                }
+            }
+        }
+
+        if (ui.batchState.isRunning || ui.batchState.message != null) {
+            item {
+                BatchProgressCard(
+                    batch = ui.batchState,
+                    onCancel = viewModel::cancelAiWork
                 )
             }
         }
@@ -286,21 +313,38 @@ fun ResultsScreen(factory: NucDroidViewModelFactory) {
         } else {
             items(items = ui.groups, key = { it.key }) { group ->
                 val isExpanded = group.key in expanded
+                val representative = group.findings.firstOrNull { ui.analyses.containsKey(it.id) }
+                    ?: group.findings.firstOrNull()
+                val hasAnalysis = group.findings.any { ui.analyses.containsKey(it.id) }
+                val groupRun = representative?.let { finding ->
+                    ui.analysisRun.takeIf { it.findingId == finding.id }
+                }
                 FindingGroupCard(
                     group = group,
                     expanded = isExpanded,
+                    hasAnalysis = hasAnalysis,
+                    aiRunning = groupRun?.isAnalyzing == true,
+                    aiPhase = groupRun?.phase.orEmpty().ifBlank { "Membaca temuan..." },
                     onToggle = {
                         expanded = if (isExpanded) expanded - group.key else expanded + group.key
                     },
-                    onFindingClick = { viewModel.selectFinding(it) }
+                    onFindingClick = { viewModel.selectFinding(it) },
+                    onExplain = {
+                        representative?.let { viewModel.explainFinding(it) }
+                    },
+                    onCancel = viewModel::cancelAiWork
                 )
             }
         }
     }
 
     ui.selected?.let { finding ->
+        val findingAnalysis = ui.analyses[finding.id]
+        val findingRun = ui.analysisRun.takeIf { it.findingId == finding.id }
         FindingDetailDialog(
             finding = finding,
+            analysis = findingAnalysis,
+            run = findingRun,
             onDismiss = { viewModel.selectFinding(null) },
             onCopy = {
                 clipboard.setText(AnnotatedString(ExportUtils.findingToText(finding)))
@@ -313,21 +357,36 @@ fun ResultsScreen(factory: NucDroidViewModelFactory) {
                     ExportUtils.findingToText(finding)
                 )
             },
-            onAnalyze = {
-                viewModel.selectFinding(null)
-                viewModel.analyzeFindings(
-                    listOf(finding),
-                    "Analisis: ${finding.templateName}"
-                )
+            onCopyPrompt = {
+                clipboard.setText(AnnotatedString(FindingAnalysisPrompt.buildFullPrompt(finding)))
+                Toast.makeText(context, "Prompt tersalin", Toast.LENGTH_SHORT).show()
+            },
+            onExplain = { viewModel.explainFinding(finding) },
+            onReanalyze = { viewModel.reanalyzeFinding(finding) },
+            onCancelAnalysis = viewModel::cancelAiWork,
+            onCopyAnalysis = {
+                if (findingAnalysis != null) {
+                    clipboard.setText(AnnotatedString(findingAnalysis.analysis))
+                    Toast.makeText(context, "Analisis disalin.", Toast.LENGTH_SHORT).show()
+                }
             }
         )
     }
 
-    val analysis = ui.analysis
-    if (analysis.isAnalyzing || analysis.text.isNotBlank() || analysis.error != null) {
-        AnalysisDialog(
-            analysis = analysis,
-            onDismiss = viewModel::closeAnalysis
+    ui.noApiKeyFinding?.let { finding ->
+        NoApiKeyDialog(
+            finding = finding,
+            onDismiss = viewModel::dismissNoApiKey,
+            onOpenSettings = {
+                viewModel.dismissNoApiKey()
+                viewModel.selectFinding(null)
+                onOpenSettings()
+            },
+            onCopyPrompt = {
+                clipboard.setText(AnnotatedString(FindingAnalysisPrompt.buildFullPrompt(finding)))
+                Toast.makeText(context, "Prompt tersalin", Toast.LENGTH_SHORT).show()
+                viewModel.dismissNoApiKey()
+            }
         )
     }
 }
@@ -336,8 +395,13 @@ fun ResultsScreen(factory: NucDroidViewModelFactory) {
 private fun FindingGroupCard(
     group: FindingGroup,
     expanded: Boolean,
+    hasAnalysis: Boolean,
+    aiRunning: Boolean,
+    aiPhase: String,
     onToggle: () -> Unit,
-    onFindingClick: (FindingEntity) -> Unit
+    onFindingClick: (FindingEntity) -> Unit,
+    onExplain: () -> Unit,
+    onCancel: () -> Unit
 ) {
     val firstDetails = remember(group.findings.firstOrNull()?.rawJson) {
         NucleiOutputParser.parseDastDetails(group.findings.firstOrNull()?.rawJson.orEmpty())
@@ -509,17 +573,55 @@ private fun FindingGroupCard(
                 )
             }
         }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            NeonOutlineButton(
+                text = when {
+                    aiRunning -> aiPhase
+                    hasAnalysis -> "Lihat Analisis AI"
+                    else -> "Jelaskan dengan AI"
+                },
+                onClick = onExplain,
+                modifier = Modifier.weight(1f),
+                enabled = !aiRunning,
+                loading = aiRunning,
+                icon = Icons.Default.AutoAwesome
+            )
+            if (aiRunning) {
+                NeonOutlineButton(
+                    text = "Batal",
+                    onClick = onCancel,
+                    tint = CriticalRed
+                )
+            }
+        }
     }
 }
 
 @Composable
 private fun FindingDetailDialog(
     finding: FindingEntity,
+    analysis: FindingAnalysisEntity?,
+    run: FindingAnalysisRun?,
     onDismiss: () -> Unit,
     onCopy: () -> Unit,
     onShare: () -> Unit,
-    onAnalyze: () -> Unit
+    onCopyPrompt: () -> Unit,
+    onExplain: () -> Unit,
+    onReanalyze: () -> Unit,
+    onCancelAnalysis: () -> Unit,
+    onCopyAnalysis: () -> Unit
 ) {
+    val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val isRunning = run?.isAnalyzing == true
+    val analysisError = run?.takeIf { !it.isAnalyzing }?.error
+    val phaseText = run?.phase.orEmpty().ifBlank { "Membaca temuan..." }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -575,8 +677,87 @@ private fun FindingDetailDialog(
                 Column(
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(scrollState)
                 ) {
+                    if (isRunning || analysis != null || analysisError != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = NeonGreen,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "ANALISIS AI",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeonGreen,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        if (isRunning) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    color = NeonGreen,
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = phaseText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextPrimary
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = NeonGreen,
+                                trackColor = BorderGreen
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            NeonOutlineButton(
+                                text = "Batalkan Analisis",
+                                onClick = onCancelAnalysis,
+                                modifier = Modifier.fillMaxWidth(),
+                                tint = CriticalRed
+                            )
+                        } else if (analysis != null) {
+                            Text(
+                                text = "Model: ${analysis.model} • ${formatTimestamp(analysis.analyzedAt)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            AnalysisMarkdown(markdown = analysis.analysis)
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                NeonOutlineButton(
+                                    text = "Analisis Ulang",
+                                    onClick = onReanalyze,
+                                    modifier = Modifier.weight(1f),
+                                    icon = Icons.Default.AutoAwesome
+                                )
+                                NeonOutlineButton(
+                                    text = "Copy Analisis",
+                                    onClick = onCopyAnalysis,
+                                    modifier = Modifier.weight(1f),
+                                    icon = Icons.Default.ContentCopy
+                                )
+                            }
+                        } else if (analysisError != null) {
+                            Text(
+                                text = analysisError,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color(0xFFFFB4AB)
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        HorizontalDivider(color = BorderGreen)
+                        Spacer(Modifier.height(10.dp))
+                    }
+
                     SelectionContainer {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             DetailField("Matched At", finding.matchedAt)
@@ -635,12 +816,36 @@ private fun FindingDetailDialog(
                     )
                 }
                 Spacer(Modifier.height(8.dp))
-                NeonButton(
-                    text = "ANALYZE WITH AI",
-                    onClick = onAnalyze,
+                NeonOutlineButton(
+                    text = "Copy Prompt AI",
+                    onClick = onCopyPrompt,
                     modifier = Modifier.fillMaxWidth(),
-                    icon = Icons.Default.AutoAwesome
+                    icon = Icons.Default.ContentCopy
                 )
+                Spacer(Modifier.height(8.dp))
+                when {
+                    isRunning -> NeonButton(
+                        text = phaseText,
+                        onClick = {},
+                        modifier = Modifier.fillMaxWidth(),
+                        loading = true,
+                        icon = Icons.Default.AutoAwesome
+                    )
+                    analysis != null -> NeonButton(
+                        text = "Lihat Analisis AI",
+                        onClick = {
+                            scope.launch { scrollState.animateScrollTo(0) }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        icon = Icons.Default.AutoAwesome
+                    )
+                    else -> NeonButton(
+                        text = "Jelaskan dengan AI",
+                        onClick = onExplain,
+                        modifier = Modifier.fillMaxWidth(),
+                        icon = Icons.Default.AutoAwesome
+                    )
+                }
             }
         }
     }
@@ -698,25 +903,73 @@ private fun DetailField(
     }
 }
 
+
 @Composable
-private fun AnalysisDialog(
-    analysis: AnalysisState,
-    onDismiss: () -> Unit
+private fun BatchProgressCard(
+    batch: BatchAiState,
+    onCancel: () -> Unit
+) {
+    NeonCard(background = SurfaceDark, padding = 12.dp) {
+        if (batch.isRunning) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    color = NeonGreen,
+                    strokeWidth = 2.dp
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Menganalisis ${batch.current} dari ${batch.total}...",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextPrimary
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            val progress = if (batch.total > 0) {
+                batch.current.toFloat() / batch.total.toFloat()
+            } else {
+                0f
+            }
+            LinearProgressIndicator(
+                progress = { progress.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth(),
+                color = NeonGreen,
+                trackColor = BorderGreen
+            )
+            Spacer(Modifier.height(10.dp))
+            NeonOutlineButton(
+                text = "Batalkan",
+                onClick = onCancel,
+                modifier = Modifier.fillMaxWidth(),
+                tint = CriticalRed
+            )
+        } else if (batch.message != null) {
+            MessageBanner(text = batch.message, isError = batch.isError)
+        }
+    }
+}
+
+@Composable
+private fun NoApiKeyDialog(
+    finding: FindingEntity,
+    onDismiss: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onCopyPrompt: () -> Unit
 ) {
     Dialog(
-        onDismissRequest = { if (!analysis.isAnalyzing) onDismiss() },
+        onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp)
-                .heightIn(max = 700.dp),
+                .padding(20.dp),
             shape = RoundedCornerShape(20.dp),
             color = SurfaceVariantDark,
             border = BorderStroke(1.dp, BorderGreen)
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
+            Column(modifier = Modifier.padding(18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = Icons.Default.AutoAwesome,
@@ -726,85 +979,40 @@ private fun AnalysisDialog(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = analysis.title.ifBlank { "Analisis AI" },
+                        text = "API Key AI belum diisi",
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary
                     )
-                    IconButton(
-                        onClick = onDismiss,
-                        enabled = !analysis.isAnalyzing,
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "Tutup",
-                            tint = if (analysis.isAnalyzing) TextMuted else TextSecondary
-                        )
-                    }
                 }
                 Spacer(Modifier.height(8.dp))
-                HorizontalDivider(color = BorderGreen)
-                Spacer(Modifier.height(10.dp))
-
-                if (analysis.isAnalyzing && analysis.text.isBlank() && analysis.error == null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            color = NeonGreen,
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Menganalisis temuan...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                }
-
-                if (analysis.text.isNotBlank()) {
-                    SelectionContainer {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .verticalScroll(rememberScrollState())
-                        ) {
-                            Text(
-                                text = analysis.text,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextPrimary,
-                                lineHeight = 21.sp
-                            )
-                        }
-                    }
-                }
-
-                if (analysis.error != null) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = analysis.error,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFFFFB4AB)
+                Text(
+                    text = "Isi API Key di Settings untuk meminta AI menjelaskan temuan " +
+                        "\"${finding.templateName}\". Atau salin prompt lengkap dan tempel " +
+                        "manual ke chatbot AI pilihanmu.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    lineHeight = 18.sp
+                )
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NeonOutlineButton(
+                        text = "Ke Settings",
+                        onClick = onOpenSettings,
+                        modifier = Modifier.weight(1f)
+                    )
+                    NeonOutlineButton(
+                        text = "Copy Prompt",
+                        onClick = onCopyPrompt,
+                        modifier = Modifier.weight(1f),
+                        icon = Icons.Default.ContentCopy
                     )
                 }
-
-                if (analysis.isAnalyzing) {
-                    Spacer(Modifier.height(12.dp))
-                    androidx.compose.material3.LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = NeonGreen,
-                        trackColor = BorderGreen
-                    )
-                }
-
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(8.dp))
                 NeonButton(
-                    text = if (analysis.isAnalyzing) "MENGANALISIS..." else "TUTUP",
+                    text = "Tutup",
                     onClick = onDismiss,
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !analysis.isAnalyzing
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }

@@ -4,16 +4,41 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [ScanEntity::class, FindingEntity::class],
-    version = 1,
+    entities = [ScanEntity::class, FindingEntity::class, FindingAnalysisEntity::class],
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun scanDao(): ScanDao
 
     companion object {
+        /**
+         * Migrasi 1 -> 2: hanya menambah tabel finding_analyses. Tabel scans dan
+         * findings lama tidak disentuh, jadi riwayat scan dan temuan tetap utuh.
+         */
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `finding_analyses` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`findingId` INTEGER NOT NULL, " +
+                        "`analysis` TEXT NOT NULL, " +
+                        "`model` TEXT NOT NULL, " +
+                        "`analyzedAt` INTEGER NOT NULL, " +
+                        "FOREIGN KEY(`findingId`) REFERENCES `findings`(`id`) " +
+                        "ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_finding_analyses_findingId` " +
+                        "ON `finding_analyses` (`findingId`)"
+                )
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -23,7 +48,10 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "nucdroid.db"
-                ).fallbackToDestructiveMigration().build().also { instance = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { instance = it }
             }
         }
     }

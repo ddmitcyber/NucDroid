@@ -3,22 +3,35 @@ package com.nucdroid.app.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nucdroid.app.AppContainer
-import com.nucdroid.app.ai.NucleiKnowledge
+import com.nucdroid.app.ai.FindingAnalysisPrompt
+import com.nucdroid.app.data.local.FindingAnalysisEntity
 import com.nucdroid.app.data.local.FindingEntity
 import com.nucdroid.app.data.local.ScanEntity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-data class AnalysisState(
-    val text: String = "",
+data class FindingAnalysisRun(
+    val findingId: Long? = null,
     val isAnalyzing: Boolean = false,
-    val error: String? = null,
-    val title: String = ""
+    val phase: String = "",
+    val error: String? = null
+)
+
+data class BatchAiState(
+    val isRunning: Boolean = false,
+    val current: Int = 0,
+    val total: Int = 0,
+    val message: String? = null,
+    val isError: Boolean = false
 )
 
 /** Satu kartu hasil: gabungan temuan dengan template-id + matched-at yang sama. */
@@ -42,7 +55,11 @@ data class ResultsUiState(
     val severity: String? = null,
     val query: String = "",
     val selected: FindingEntity? = null,
-    val analysis: AnalysisState = AnalysisState(),
+    val analyses: Map<Long, FindingAnalysisEntity> = emptyMap(),
+    val analysisRun: FindingAnalysisRun = FindingAnalysisRun(),
+    val batchState: BatchAiState = BatchAiState(),
+    val noApiKeyFinding: FindingEntity? = null,
+    val hasApiKey: Boolean = false,
     val scans: List<ScanEntity> = emptyList(),
     val filter: Long? = null,
     val activeScan: ScanEntity? = null,
@@ -61,7 +78,21 @@ private data class ScopeData(
     val filter: Long?
 )
 
+private data class AiUiData(
+    val analyses: Map<Long, FindingAnalysisEntity> = emptyMap(),
+    val run: FindingAnalysisRun = FindingAnalysisRun(),
+    val batch: BatchAiState = BatchAiState(),
+    val noApiKeyFinding: FindingEntity? = null,
+    val hasApiKey: Boolean = false
+)
+
 private val SEVERITY_ORDER = listOf("critical", "high", "medium", "low", "info")
+
+private val ANALYSIS_PHASES = listOf(
+    "Membaca temuan...",
+    "Menganalisis dampak...",
+    "Menyusun perbaikan..."
+)
 
 class ResultsViewModel(private val container: AppContainer) : ViewModel() {
 
@@ -69,13 +100,21 @@ class ResultsViewModel(private val container: AppContainer) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     private val scans = container.repository.observeScans()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val analyses = container.repository.observeAnalyses()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /** null = sesi terakhir (default), [ALL_SCANS] = semua temuan, >0 = id scan tertentu. */
     private val _filter = MutableStateFlow<Long?>(null)
     private val _severity = MutableStateFlow<String?>(null)
     private val _query = MutableStateFlow("")
     private val _selected = MutableStateFlow<FindingEntity?>(null)
-    private val _analysis = MutableStateFlow(AnalysisState())
+    private val _analysisRun = MutableStateFlow(FindingAnalysisRun())
+    private val _batchState = MutableStateFlow(BatchAiState())
+    private val _noApiKeyFinding = MutableStateFlow<FindingEntity?>(null)
+
+    private var singleJob: Job? = null
+    private var batchJob: Job? = null
+    private var phaseJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -116,13 +155,29 @@ class ResultsViewModel(private val container: AppContainer) : ViewModel() {
         ScopeData(emptyList(), emptyList(), emptyList(), null, false, null)
     )
 
+    private val aiData = combine(
+        analyses,
+        _analysisRun,
+        _batchState,
+        _noApiKeyFinding,
+        container.settingsStore.settings
+    ) { analysisList, run, batch, noKeyFinding, settings ->
+        AiUiData(
+            analyses = analysisList.associateBy { it.findingId },
+            run = run,
+            batch = batch,
+            noApiKeyFinding = noKeyFinding,
+            hasApiKey = settings.ai.apiKey.isNotBlank()
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AiUiData())
+
     val ui: StateFlow<ResultsUiState> = combine(
         scopeData,
         _severity,
         _query,
         _selected,
-        _analysis
-    ) { scope, severity, query, selected, analysis ->
+        aiData
+    ) { scope, severity, query, selected, ai ->
         val needle = query.trim().lowercase()
         val queryMatched = scope.scoped.filter { finding ->
             needle.isBlank() ||
@@ -148,7 +203,11 @@ class ResultsViewModel(private val container: AppContainer) : ViewModel() {
             severity = severity,
             query = query,
             selected = selected,
-            analysis = analysis,
+            analyses = ai.analyses,
+            analysisRun = ai.run,
+            batchState = ai.batch,
+            noApiKeyFinding = ai.noApiKeyFinding,
+            hasApiKey = ai.hasApiKey,
             scans = scope.scans,
             filter = scope.filter,
             activeScan = scope.activeScan,
@@ -183,63 +242,190 @@ class ResultsViewModel(private val container: AppContainer) : ViewModel() {
         _selected.value = finding
     }
 
-    fun analyzeFindings(findings: List<FindingEntity>, title: String) {
-        if (findings.isEmpty()) {
-            _analysis.value = AnalysisState(error = "Tidak ada temuan untuk dianalisis.", title = title)
+    /** Tombol "Jelaskan dengan AI" / "Lihat Analisis AI" di kartu temuan. */
+    fun explainFinding(finding: FindingEntity) {
+        if (ui.value.analyses.containsKey(finding.id)) {
+            selectFinding(finding)
             return
         }
-        if (_analysis.value.isAnalyzing) return
-        _analysis.value = AnalysisState(isAnalyzing = true, title = title)
-        viewModelScope.launch {
-            val prompt = buildAnalysisPrompt(findings)
-            val result = container.aiClient.chatText(
-                systemPrompt = NucleiKnowledge.ANALYSIS_SYSTEM_PROMPT,
-                userPrompt = prompt
-            ) { delta ->
-                _analysis.update { it.copy(text = it.text + delta) }
-            }
-            result.fold(
-                onSuccess = {
-                    _analysis.update { it.copy(isAnalyzing = false) }
-                },
-                onFailure = { error ->
-                    _analysis.update {
-                        it.copy(
-                            isAnalyzing = false,
+        if (!ui.value.hasApiKey) {
+            _noApiKeyFinding.value = finding
+            return
+        }
+        selectFinding(finding)
+        startSingleAnalysis(finding)
+    }
+
+    /** "Analisis Ulang" dari halaman detail; menimpa analisis lama. */
+    fun reanalyzeFinding(finding: FindingEntity) {
+        if (!ui.value.hasApiKey) {
+            _noApiKeyFinding.value = finding
+            return
+        }
+        startSingleAnalysis(finding)
+    }
+
+    fun dismissNoApiKey() {
+        _noApiKeyFinding.value = null
+    }
+
+    private fun startSingleAnalysis(finding: FindingEntity) {
+        if (_batchState.value.isRunning) return
+        singleJob?.cancel()
+        phaseJob?.cancel()
+        _analysisRun.value = FindingAnalysisRun(
+            findingId = finding.id,
+            isAnalyzing = true,
+            phase = ANALYSIS_PHASES.first()
+        )
+        startPhaseTicker(finding.id)
+        singleJob = viewModelScope.launch {
+            try {
+                val result = container.aiClient.completeChat(
+                    systemPrompt = FindingAnalysisPrompt.SYSTEM_PROMPT,
+                    userPrompt = FindingAnalysisPrompt.buildUserPrompt(finding)
+                )
+                result.fold(
+                    onSuccess = { text ->
+                        saveAnalysis(finding.id, text)
+                        _analysisRun.value = FindingAnalysisRun()
+                    },
+                    onFailure = { error ->
+                        _analysisRun.value = FindingAnalysisRun(
+                            findingId = finding.id,
                             error = error.message ?: "Analisis AI gagal."
                         )
                     }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                phaseJob?.cancel()
+            }
+        }
+    }
+
+    private fun startPhaseTicker(findingId: Long) {
+        phaseJob?.cancel()
+        phaseJob = viewModelScope.launch {
+            var index = 0
+            while (isActive) {
+                delay(1500)
+                index = (index + 1) % ANALYSIS_PHASES.size
+                _analysisRun.update { run ->
+                    if (run.findingId == findingId && run.isAnalyzing) {
+                        run.copy(phase = ANALYSIS_PHASES[index])
+                    } else {
+                        run
+                    }
                 }
+            }
+        }
+    }
+
+    private suspend fun saveAnalysis(findingId: Long, text: String) {
+        val model = container.settingsStore.settings.value.ai.model.trim().ifBlank { "unknown" }
+        container.repository.saveAnalysis(
+            FindingAnalysisEntity(
+                findingId = findingId,
+                analysis = text,
+                model = model,
+                analyzedAt = System.currentTimeMillis()
             )
-        }
+        )
     }
 
-    fun closeAnalysis() {
-        if (_analysis.value.isAnalyzing) return
-        _analysis.value = AnalysisState()
+    fun cancelAiWork() {
+        singleJob?.cancel()
+        singleJob = null
+        batchJob?.cancel()
+        batchJob = null
+        phaseJob?.cancel()
+        phaseJob = null
+        _analysisRun.value = FindingAnalysisRun()
+        _batchState.update { it.copy(isRunning = false, current = 0) }
     }
 
-    private fun buildAnalysisPrompt(findings: List<FindingEntity>): String {
-        val counts = findings.groupingBy { it.severity.lowercase() }.eachCount()
-        val summary = listOf("critical", "high", "medium", "low", "info")
-            .joinToString(", ") { "$it=${counts[it] ?: 0}" }
-        val builder = StringBuilder()
-        builder.append("Analisis hasil pemindaian Nuclei berikut.\n")
-        builder.append("Total temuan: ${findings.size}\n")
-        builder.append("Distribusi severity: $summary\n\n")
-        builder.append("Daftar temuan (maksimal 60):\n")
-        findings.take(60).forEachIndexed { index, finding ->
-            builder.append("${index + 1}. [${finding.severity.uppercase()}] ${finding.templateName} (${finding.templateId})\n")
-            builder.append("   Matched: ${finding.matchedAt}\n")
-            if (finding.extracted.isNotBlank()) {
-                builder.append("   Extracted: ${finding.extracted.take(300).replace("\n", " | ")}\n")
-            }
-            if (finding.description.isNotBlank()) {
-                builder.append("   Deskripsi: ${finding.description.take(300).replace("\n", " ")}\n")
+    /**
+     * Analisis semua temuan severity medium ke atas di sesi terakhir secara
+     * berurutan. Temuan yang sudah punya analisis dilewati.
+     */
+    fun analyzeAllWithAi() {
+        if (_batchState.value.isRunning || _analysisRun.value.isAnalyzing) return
+        val state = ui.value
+        if (!state.hasApiKey) {
+            _batchState.value = BatchAiState(
+                message = "API Key AI belum diisi. Buka Settings untuk mengisinya.",
+                isError = true
+            )
+            return
+        }
+        val eligible = state.all.filter { finding ->
+            val sev = finding.severity.lowercase()
+            (sev == "medium" || sev == "high" || sev == "critical") &&
+                !state.analyses.containsKey(finding.id)
+        }
+        if (eligible.isEmpty()) {
+            _batchState.value = BatchAiState(
+                message = "Tidak ada temuan Medium ke atas yang belum dianalisis.",
+                isError = false
+            )
+            return
+        }
+        singleJob?.cancel()
+        phaseJob?.cancel()
+        _batchState.value = BatchAiState(isRunning = true, current = 0, total = eligible.size)
+        batchJob = viewModelScope.launch {
+            try {
+                for ((index, finding) in eligible.withIndex()) {
+                    if (!isActive) break
+                    if (ui.value.analyses.containsKey(finding.id)) continue
+                    _batchState.update { it.copy(current = index + 1, total = eligible.size) }
+                    _analysisRun.value = FindingAnalysisRun(
+                        findingId = finding.id,
+                        isAnalyzing = true,
+                        phase = ANALYSIS_PHASES.first()
+                    )
+                    startPhaseTicker(finding.id)
+                    val result = container.aiClient.completeChat(
+                        systemPrompt = FindingAnalysisPrompt.SYSTEM_PROMPT,
+                        userPrompt = FindingAnalysisPrompt.buildUserPrompt(finding)
+                    )
+                    phaseJob?.cancel()
+                    var failure: Throwable? = null
+                    result.fold(
+                        onSuccess = { text -> saveAnalysis(finding.id, text) },
+                        onFailure = { error -> failure = error }
+                    )
+                    _analysisRun.value = FindingAnalysisRun()
+                    if (failure != null) {
+                        _batchState.update {
+                            it.copy(
+                                isRunning = false,
+                                message = "Analisis dihentikan pada ${finding.templateName}: ${failure?.message}",
+                                isError = true
+                            )
+                        }
+                        return@launch
+                    }
+                }
+                _batchState.update {
+                    it.copy(
+                        isRunning = false,
+                        current = 0,
+                        message = "Selesai. ${eligible.size} temuan dianalisis.",
+                        isError = false
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                phaseJob?.cancel()
+                if (_batchState.value.isRunning) {
+                    _batchState.update { it.copy(isRunning = false, current = 0) }
+                }
             }
         }
-        builder.append("\nBerikan ringkasan, dampak, prioritas, dan rekomendasi perbaikan yang dapat langsung dilakukan.")
-        return builder.toString()
     }
 
     companion object {

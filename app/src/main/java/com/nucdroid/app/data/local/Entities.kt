@@ -43,6 +43,26 @@ data class FindingEntity(
     val rawJson: String
 )
 
+@Entity(
+    tableName = "finding_analyses",
+    foreignKeys = [
+        ForeignKey(
+            entity = FindingEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["findingId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["findingId"], unique = true)]
+)
+data class FindingAnalysisEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val findingId: Long,
+    val analysis: String,
+    val model: String,
+    val analyzedAt: Long
+)
+
 data class ParsedFinding(
     val templateId: String,
     val templateName: String,

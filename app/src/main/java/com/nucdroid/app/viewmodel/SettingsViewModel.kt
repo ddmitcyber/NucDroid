@@ -220,20 +220,35 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             _ui.update { it.copy(testMessage = UiMessage("Base URL belum diisi.", true)) }
             return
         }
+        if (ai.model.isBlank()) {
+            _ui.update { it.copy(testMessage = UiMessage("Nama model belum diisi.", true)) }
+            return
+        }
         _ui.update { it.copy(isTesting = true, testMessage = null) }
         viewModelScope.launch {
+            val startedAt = System.currentTimeMillis()
             val result = container.aiClient.testConnection(ai)
+            val elapsedMs = System.currentTimeMillis() - startedAt
             result.fold(
-                onSuccess = { message ->
+                onSuccess = { reply ->
+                    val shortReply = reply.replace("\n", " ").trim().take(80)
                     _ui.update {
-                        it.copy(isTesting = false, testMessage = UiMessage(message))
+                        it.copy(
+                            isTesting = false,
+                            testMessage = UiMessage(
+                                "Tes koneksi AI berhasil (${elapsedMs} ms). Balasan: $shortReply"
+                            )
+                        )
                     }
                 },
                 onFailure = { error ->
                     _ui.update {
                         it.copy(
                             isTesting = false,
-                            testMessage = UiMessage(error.message ?: "Koneksi gagal.", true)
+                            testMessage = UiMessage(
+                                "Tes koneksi AI gagal (${elapsedMs} ms): ${error.message ?: "Koneksi gagal."}",
+                                true
+                            )
                         )
                     }
                 }

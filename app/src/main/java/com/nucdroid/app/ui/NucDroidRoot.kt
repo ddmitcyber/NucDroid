@@ -146,7 +146,14 @@ fun NucDroidRoot() {
                     )
                 }
                 composable("results") {
-                    ResultsScreen(factory = factory)
+                    ResultsScreen(
+                        factory = factory,
+                        onOpenSettings = {
+                            navController.navigate("settings") {
+                                launchSingleTop = true
+                            }
+                        }
+                    )
                 }
                 composable("history") {
                     HistoryScreen(

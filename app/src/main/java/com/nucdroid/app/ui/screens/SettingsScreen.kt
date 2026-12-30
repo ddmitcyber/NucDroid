@@ -84,7 +84,7 @@ fun SettingsScreen(factory: NucDroidViewModelFactory) {
         )
         Spacer(Modifier.height(14.dp))
 
-        SectionLabel("Koneksi AI")
+        SectionLabel("AI")
         NeonCard {
             NeonField(
                 label = "Base URL",
@@ -191,7 +191,7 @@ fun SettingsScreen(factory: NucDroidViewModelFactory) {
                     loading = ui.isFetching
                 )
                 NeonOutlineButton(
-                    text = "TEST CONNECTION",
+                    text = "TES KONEKSI AI",
                     onClick = viewModel::testConnection,
                     modifier = Modifier.weight(1f),
                     enabled = !ui.isFetching && !ui.isTesting,
