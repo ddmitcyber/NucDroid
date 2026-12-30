@@ -1,6 +1,7 @@
 package com.nucdroid.app.report
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -10,6 +11,7 @@ import com.nucdroid.app.NucDroidApp
 import com.nucdroid.app.data.local.FindingAnalysisEntity
 import com.nucdroid.app.data.local.FindingEntity
 import com.nucdroid.app.data.local.ScanEntity
+import org.json.JSONObject
 import java.io.File
 
 data class SavedReport(
@@ -43,9 +45,41 @@ object ReportExporter {
         )
     }
 
-    /** Konten dibuat dan diverifikasi keamanannya sebelum file ditulis. */
-    fun generateContent(data: ReportData, format: ReportFormat): String =
-        ReportGenerator.generate(data, format)
+    /**
+     * Konten laporan dibuat, diverifikasi keamanannya, dan dicek formatnya
+     * SEBELUM file ditulis. Fungsi ini hanya untuk laporan scan; teks detail
+     * satu temuan (ExportUtils.findingDetailText) tidak pernah lewat sini.
+     */
+    fun generateContent(data: ReportData, format: ReportFormat): String {
+        val content = ReportGenerator.generate(data, format)
+        validateContent(content, format)
+        return content
+    }
+
+    fun previewHtml(data: ReportData): String =
+        generateContent(data, ReportFormat.HTML)
+
+    fun validateContent(content: String, format: ReportFormat) {
+        when (format) {
+            ReportFormat.HTML -> {
+                if (!content.startsWith("<!DOCTYPE html>") || !content.contains("</html>")) {
+                    throw IllegalStateException(
+                        "Konten laporan HTML tidak valid (harus diawali <!DOCTYPE html>)."
+                    )
+                }
+            }
+            ReportFormat.MARKDOWN -> {
+                if (!content.startsWith("# ")) {
+                    throw IllegalStateException("Konten laporan Markdown tidak valid.")
+                }
+            }
+            ReportFormat.JSON -> {
+                runCatching { JSONObject(content) }.getOrElse {
+                    throw IllegalStateException("Konten laporan JSON tidak valid.")
+                }
+            }
+        }
+    }
 
     fun writeToUri(context: Context, uri: Uri, content: String) {
         val output = context.contentResolver.openOutputStream(uri, "wt")
@@ -70,9 +104,13 @@ object ReportExporter {
             saved.cacheFile
         )
         val intent = Intent(Intent.ACTION_SEND).apply {
+            // Type mengikuti format laporan: text/html, text/markdown, atau
+            // application/json. Jangan pernah text/plain untuk semua format.
             type = saved.mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, "NucDroid — Laporan Pemindaian Keamanan")
+            putExtra(Intent.EXTRA_TITLE, saved.fileName)
+            clipData = ClipData.newRawUri(saved.fileName, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(intent, "Bagikan laporan")

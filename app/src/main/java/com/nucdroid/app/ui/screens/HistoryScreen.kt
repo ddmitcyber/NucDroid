@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -55,6 +56,7 @@ import com.nucdroid.app.ui.components.EmptyState
 import com.nucdroid.app.ui.components.NeonCard
 import com.nucdroid.app.ui.components.NeonOutlineButton
 import com.nucdroid.app.ui.components.ReportFormatDialog
+import com.nucdroid.app.ui.components.ReportPreviewDialog
 import com.nucdroid.app.ui.components.SavedReportDialog
 import com.nucdroid.app.ui.components.ScreenHeader
 import com.nucdroid.app.ui.components.StatusBadge
@@ -83,6 +85,7 @@ fun HistoryScreen(
     var pendingDelete by remember { mutableStateOf<ScanEntity?>(null) }
     var reportScan by remember { mutableStateOf<ScanEntity?>(null) }
     var savedReport by remember { mutableStateOf<SavedReport?>(null) }
+    var previewHtml by remember { mutableStateOf<String?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val reportSaver = rememberReportSaver(
         onSaved = { savedReport = it },
@@ -127,7 +130,20 @@ fun HistoryScreen(
                         viewModel.rescan(scan) { onRescanReady() }
                     },
                     onDelete = { pendingDelete = scan },
-                    onExport = { reportScan = scan }
+                    onExport = { reportScan = scan },
+                    onPreview = {
+                        viewModel.loadReportData(
+                            scan = scan,
+                            onLoaded = { data -> previewHtml = ReportExporter.previewHtml(data) },
+                            onError = { message ->
+                                Toast.makeText(
+                                    context,
+                                    "Gagal membuat pratinjau: $message",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        )
+                    }
                 )
             }
         }
@@ -146,7 +162,28 @@ fun HistoryScreen(
                         Toast.makeText(context, "Gagal memuat laporan: $message", Toast.LENGTH_LONG).show()
                     }
                 )
+            },
+            onPreview = {
+                reportScan = null
+                viewModel.loadReportData(
+                    scan = scan,
+                    onLoaded = { data -> previewHtml = ReportExporter.previewHtml(data) },
+                    onError = { message ->
+                        Toast.makeText(
+                            context,
+                            "Gagal membuat pratinjau: $message",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                )
             }
+        )
+    }
+
+    previewHtml?.let { html ->
+        ReportPreviewDialog(
+            html = html,
+            onDismiss = { previewHtml = null }
         )
     }
 
@@ -207,7 +244,8 @@ private fun HistoryCard(
     onOpen: () -> Unit,
     onRescan: () -> Unit,
     onDelete: () -> Unit,
-    onExport: () -> Unit
+    onExport: () -> Unit,
+    onPreview: () -> Unit
 ) {
     val statusColor = when (scan.status.uppercase()) {
         "COMPLETED" -> NeonGreen
@@ -302,11 +340,19 @@ private fun HistoryCard(
             )
         }
         Spacer(Modifier.height(8.dp))
-        NeonOutlineButton(
-            text = "EXPORT LAPORAN",
-            onClick = onExport,
-            modifier = Modifier.fillMaxWidth(),
-            icon = Icons.Default.Description
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            NeonOutlineButton(
+                text = "EXPORT LAPORAN",
+                onClick = onExport,
+                modifier = Modifier.fillMaxWidth(),
+                icon = Icons.Default.Description
+            )
+            NeonOutlineButton(
+                text = "PRATINJAU LAPORAN",
+                onClick = onPreview,
+                modifier = Modifier.fillMaxWidth(),
+                icon = Icons.Default.Visibility
+            )
+        }
     }
 }

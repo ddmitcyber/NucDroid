@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -76,6 +77,7 @@ import com.nucdroid.app.ui.components.NeonButton
 import com.nucdroid.app.ui.components.NeonCard
 import com.nucdroid.app.ui.components.NeonOutlineButton
 import com.nucdroid.app.ui.components.ReportFormatDialog
+import com.nucdroid.app.ui.components.ReportPreviewDialog
 import com.nucdroid.app.ui.components.SavedReportDialog
 import com.nucdroid.app.ui.components.ScreenHeader
 import com.nucdroid.app.ui.components.SeverityBadge
@@ -126,6 +128,7 @@ fun ResultsScreen(
     val isLatestSession = !ui.showingAll && latestScanId != null && ui.activeScan?.id == latestScanId
     var reportScan by remember { mutableStateOf<ScanEntity?>(null) }
     var savedReport by remember { mutableStateOf<SavedReport?>(null) }
+    var previewHtml by remember { mutableStateOf<String?>(null) }
     val reportSaver = rememberReportSaver(
         onSaved = { savedReport = it },
         onError = { }
@@ -192,13 +195,38 @@ fun ResultsScreen(
         }
 
         item {
-            NeonOutlineButton(
-                text = "EXPORT LAPORAN",
-                onClick = { ui.activeScan?.let { reportScan = it } },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = ui.activeScan != null,
-                icon = Icons.Default.Description
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                NeonOutlineButton(
+                    text = "EXPORT LAPORAN",
+                    onClick = { ui.activeScan?.let { reportScan = it } },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = ui.activeScan != null,
+                    icon = Icons.Default.Description
+                )
+                NeonOutlineButton(
+                    text = "PRATINJAU LAPORAN",
+                    onClick = {
+                        ui.activeScan?.let { scan ->
+                            viewModel.loadReportData(
+                                scan = scan,
+                                onLoaded = { data ->
+                                    previewHtml = ReportExporter.previewHtml(data)
+                                },
+                                onError = { message ->
+                                    Toast.makeText(
+                                        context,
+                                        "Gagal membuat pratinjau: $message",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = ui.activeScan != null,
+                    icon = Icons.Default.Visibility
+                )
+            }
         }
 
         if (ui.batchState.isRunning || ui.batchState.message != null) {
@@ -369,14 +397,14 @@ fun ResultsScreen(
             run = findingRun,
             onDismiss = { viewModel.selectFinding(null) },
             onCopy = {
-                clipboard.setText(AnnotatedString(ExportUtils.findingToText(finding)))
+                clipboard.setText(AnnotatedString(ExportUtils.findingDetailText(finding)))
                 Toast.makeText(context, "Detail temuan disalin.", Toast.LENGTH_SHORT).show()
             },
             onShare = {
-                ExportUtils.shareText(
+                ExportUtils.shareFindingDetailText(
                     context,
                     "NucDroid: ${finding.templateName}",
-                    ExportUtils.findingToText(finding)
+                    ExportUtils.findingDetailText(finding)
                 )
             },
             onCopyPrompt = {
@@ -418,17 +446,39 @@ fun ResultsScreen(
             onDismiss = { reportScan = null },
             onSelect = { format ->
                 reportScan = null
-                val findings = ui.all
-                val ids = findings.map { it.id }.toSet()
-                val analyses = ui.analyses.values.filter { it.findingId in ids }
-                val data = ReportExporter.buildData(
-                    context = context,
+                viewModel.loadReportData(
                     scan = scan,
-                    findings = findings,
-                    analyses = analyses
+                    onLoaded = { data -> reportSaver.save(format, data) },
+                    onError = { message ->
+                        Toast.makeText(
+                            context,
+                            "Gagal memuat laporan: $message",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 )
-                reportSaver.save(format, data)
+            },
+            onPreview = {
+                reportScan = null
+                viewModel.loadReportData(
+                    scan = scan,
+                    onLoaded = { data -> previewHtml = ReportExporter.previewHtml(data) },
+                    onError = { message ->
+                        Toast.makeText(
+                            context,
+                            "Gagal membuat pratinjau: $message",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                )
             }
+        )
+    }
+
+    previewHtml?.let { html ->
+        ReportPreviewDialog(
+            html = html,
+            onDismiss = { previewHtml = null }
         )
     }
 
@@ -850,7 +900,7 @@ private fun FindingDetailDialog(
                         icon = Icons.Default.ContentCopy
                     )
                     NeonOutlineButton(
-                        text = "SHARE",
+                        text = "SHARE DETAIL",
                         onClick = onShare,
                         modifier = Modifier.weight(1f),
                         icon = Icons.Default.Share

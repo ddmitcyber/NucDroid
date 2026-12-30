@@ -10,6 +10,7 @@ import com.nucdroid.app.data.local.FindingAnalysisEntity
 import com.nucdroid.app.data.local.FindingEntity
 import com.nucdroid.app.data.local.ScanEntity
 import com.nucdroid.app.report.ReportData
+import com.nucdroid.app.report.ReportExporter
 import com.nucdroid.app.report.ReportFormat
 import com.nucdroid.app.report.ReportGenerator
 import com.nucdroid.app.data.NucleiSettings
@@ -1447,6 +1448,74 @@ class CoreLogicTest {
         val html = ReportGenerator.generate(data, ReportFormat.HTML)
         assertFalse(html.contains("sk-rahasia-12345"))
         assertTrue(html.contains("[REDACTED]"))
+    }
+
+    @Test
+    fun htmlReportStartsWithDoctypeHasPreviewAndIsNotLegacyText() {
+        val findings = listOf(
+            sampleFinding(1),
+            sampleFinding(2, matchedAt = "https://demo.testfire.net/default.jsp?content=security.htm")
+        )
+        val analyses = listOf(
+            FindingAnalysisEntity(
+                findingId = 1,
+                analysis = "## Ringkasan\nTemuan XSS tercermin pada parameter `query`.\n\n" +
+                    "## Dampak\nPenyerang dapat menjalankan *script*.\n\n" +
+                    "## Kemungkinan False Positive\nPerlu verifikasi manual.",
+                model = "gpt-4o-mini",
+                analyzedAt = 1_798_000_050_000L
+            )
+        )
+        val data = sampleReportData(sampleScan(), findings, analyses)
+
+        val html = ReportExporter.generateContent(data, ReportFormat.HTML)
+        val firstFive = html.lines().take(5)
+        println("FIRST_FIVE_LINES_BEGIN\n" + firstFive.joinToString("\n") + "\nFIRST_FIVE_LINES_END")
+        assertEquals("<!DOCTYPE html>", firstFive[0])
+        assertEquals("<html lang=\"id\">", firstFive[1])
+        assertEquals("<head>", firstFive[2])
+        assertEquals("<meta charset=\"utf-8\">", firstFive[3])
+        assertEquals(
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+            firstFive[4]
+        )
+        assertTrue(html.contains("Laporan Pemindaian Keamanan"))
+        assertTrue(html.contains("Informasi Scan"))
+        assertTrue(html.contains("Ringkasan Severity"))
+        assertTrue(html.contains("Reflected XSS"))
+        assertTrue(html.contains("Kesimpulan") || html.contains("Temuan XSS tercermin"))
+        assertTrue(html.contains("Kemungkinan False Positive"))
+        assertTrue(html.contains("Catatan"))
+        assertTrue(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"))
+        assertFalse(html.startsWith("Template :"))
+        assertEquals(html, ReportExporter.previewHtml(data))
+
+        // Fungsi share teks lama tetap ada untuk detail temuan, tetapi isinya
+        // tidak boleh lolos sebagai laporan HTML.
+        val legacy = com.nucdroid.app.data.ExportUtils.findingDetailText(findings[0])
+        assertTrue(legacy.startsWith("Template :"))
+        var rejected = false
+        try {
+            ReportExporter.validateContent(legacy, ReportFormat.HTML)
+        } catch (e: IllegalStateException) {
+            rejected = true
+        }
+        assertTrue("Teks detail lama harus ditolak sebagai laporan HTML", rejected)
+
+        assertEquals("text/html", ReportFormat.HTML.mimeType)
+        assertEquals("html", ReportFormat.HTML.extension)
+        assertEquals("text/markdown", ReportFormat.MARKDOWN.mimeType)
+        assertEquals("md", ReportFormat.MARKDOWN.extension)
+        assertEquals("application/json", ReportFormat.JSON.mimeType)
+        assertEquals("json", ReportFormat.JSON.extension)
+        ReportExporter.validateContent(
+            ReportExporter.generateContent(data, ReportFormat.MARKDOWN),
+            ReportFormat.MARKDOWN
+        )
+        ReportExporter.validateContent(
+            ReportExporter.generateContent(data, ReportFormat.JSON),
+            ReportFormat.JSON
+        )
     }
 
     private fun startHttpServer(

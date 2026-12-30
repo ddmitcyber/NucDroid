@@ -7,7 +7,10 @@ import com.nucdroid.app.ai.FindingAnalysisPrompt
 import com.nucdroid.app.data.local.FindingAnalysisEntity
 import com.nucdroid.app.data.local.FindingEntity
 import com.nucdroid.app.data.local.ScanEntity
+import com.nucdroid.app.report.ReportData
+import com.nucdroid.app.report.ReportExporter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +21,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class FindingAnalysisRun(
     val findingId: Long? = null,
@@ -425,6 +429,35 @@ class ResultsViewModel(private val container: AppContainer) : ViewModel() {
                     _batchState.update { it.copy(isRunning = false, current = 0) }
                 }
             }
+        }
+    }
+
+    /**
+     * Memuat temuan + analisis satu sesi langsung dari Room untuk laporan
+     * export/pratinjau, sehingga analisis AI yang tersimpan selalu ikut.
+     */
+    fun loadReportData(
+        scan: ScanEntity,
+        onLoaded: (ReportData) -> Unit,
+        onError: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val findings = container.repository.getFindingsForScan(scan.id)
+                    val analyses = container.repository.getAnalysesForScan(scan.id)
+                    ReportExporter.buildData(
+                        context = container.appContext,
+                        scan = scan,
+                        findings = findings,
+                        analyses = analyses
+                    )
+                }
+            }
+            result.fold(
+                onSuccess = onLoaded,
+                onFailure = { error -> onError(error.message ?: error.javaClass.simpleName) }
+            )
         }
     }
 

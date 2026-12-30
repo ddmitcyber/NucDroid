@@ -14,7 +14,11 @@ import java.util.Locale
 
 object ExportUtils {
 
-    fun findingToText(finding: FindingEntity): String {
+    /**
+     * Teks polos satu temuan untuk tombol COPY / SHARE DETAIL di dialog detail.
+     * BUKAN laporan scan — laporan scan dibuat ReportGenerator/ReportExporter.
+     */
+    fun findingDetailText(finding: FindingEntity): String {
         return buildString {
             appendLine("Template : ${finding.templateName} (${finding.templateId})")
             appendLine("Severity : ${finding.severity.uppercase()}")
@@ -27,7 +31,8 @@ object ExportUtils {
         }.trim()
     }
 
-    fun shareText(context: Context, title: String, text: String) {
+    /** Bagikan teks detail satu temuan saja (bukan file laporan). */
+    fun shareFindingDetailText(context: Context, title: String, text: String) {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, title)
