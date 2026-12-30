@@ -1,0 +1,237 @@
+package com.nucdroid.app
+
+import com.nucdroid.app.ai.CommandValidator
+import com.nucdroid.app.ai.NucleiKnowledge
+import com.nucdroid.app.ai.PromptCommandParser
+import com.nucdroid.app.data.NucleiSettings
+import com.nucdroid.app.nuclei.LocalDnsProxy
+import com.nucdroid.app.nuclei.NucleiOutputParser
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.InputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import kotlin.concurrent.thread
+
+class CoreLogicTest {
+
+    private val settings = NucleiSettings()
+
+    @Test
+    fun validatorRejectsShellOperatorsAndOtherCommands() {
+        val badCommands = listOf(
+            "nuclei -u https://example.com; rm -rf /",
+            "nuclei -u https://example.com && id",
+            "nuclei -u https://example.com | cat",
+            "nuclei -u https://example.com `id`",
+            "nuclei -u https://example.com \$(id)",
+            "curl https://example.com",
+            "rm -rf /",
+            "nuclei -u https://example.com -o hasil.txt"
+        )
+        badCommands.forEach { command ->
+            val result = CommandValidator.validate(command)
+            assertFalse("Seharusnya ditolak: $command", result.valid)
+        }
+    }
+
+    @Test
+    fun validatorAddsRequiredFlagsAndDefaults() {
+        val result = CommandValidator.prepare(
+            "nuclei -u https://example.com -tags xss,sqli -severity high,critical",
+            settings
+        )
+        assertTrue(result.error ?: "", result.valid)
+        assertTrue(result.command.contains("-jsonl"))
+        assertTrue(result.command.contains("-silent"))
+        assertTrue(result.command.contains("-nc"))
+        assertTrue(result.command.contains("-duc"))
+        assertTrue(result.command.contains("-rl 50"))
+        assertTrue(result.command.contains("-c 25"))
+        assertTrue(result.command.contains("-timeout 10"))
+        assertEquals("https://example.com", result.target)
+    }
+
+    @Test
+    fun validatorKeepsExplicitRateLimitAndAddsCustomHeaders() {
+        val custom = NucleiSettings(
+            rateLimit = 50,
+            concurrency = 25,
+            timeout = 10,
+            retries = 1,
+            proxy = "http://127.0.0.1:8080",
+            headers = "User-Agent: NucDroid\nX-Scope: authorized"
+        )
+        val result = CommandValidator.prepare(
+            "nuclei -u https://example.com -rl 10 -c 10 -tags cve",
+            custom
+        )
+        assertTrue(result.error ?: "", result.valid)
+        assertTrue(result.command.contains("-rl 10"))
+        assertFalse(result.command.contains("-rl 50"))
+        assertTrue(result.command.contains("-c 10"))
+        assertTrue(result.command, result.command.contains("-proxy http://127.0.0.1:8080"))
+        assertTrue(result.command, result.command.contains("-H \"User-Agent: NucDroid\""))
+        assertTrue(result.command, result.command.contains("-H \"X-Scope: authorized\""))
+    }
+
+    @Test
+    fun manualModeBuildsCommandFromTargetAndFlags() {
+        val result = CommandValidator.prepareManual(
+            "example.com",
+            "-tags xss -severity high,critical",
+            settings
+        )
+        assertTrue(result.error ?: "", result.valid)
+        assertTrue(result.command.startsWith("nuclei -u https://example.com -tags xss -severity high,critical"))
+        assertTrue(result.command.contains("-jsonl"))
+        assertEquals("https://example.com", result.target)
+    }
+
+    @Test
+    fun parserAcceptsJsonAndFencedJson() {
+        val raw = "{\"command\":\"nuclei -u https://example.com -tags xss -jsonl -silent -nc -duc\",\"explanation\":\"Scan XSS\",\"risk\":\"medium\"}"
+        val parsed = PromptCommandParser.parse(raw).getOrThrow()
+        assertTrue(parsed.command.startsWith("nuclei "))
+        assertEquals("Scan XSS", parsed.explanation)
+        assertEquals("medium", parsed.risk)
+
+        val fenced = "```json\n$raw\n```"
+        assertEquals(parsed.command, PromptCommandParser.parse(fenced).getOrThrow().command)
+    }
+
+    @Test
+    fun parserHandlesMissingTargetAndRejectsGarbage() {
+        val emptyCommand = PromptCommandParser.parse(
+            "{\"command\":\"\",\"explanation\":\"Target belum jelas\",\"risk\":\"low\"}"
+        ).getOrThrow()
+        assertEquals("", emptyCommand.command)
+        assertTrue(PromptCommandParser.parse("maaf saya tidak bisa").isFailure)
+    }
+
+    @Test
+    fun nucleiOutputParserExtractsFinding() {
+        val line = """{"template-id":"xss-reflected","info":{"name":"Reflected XSS","severity":"high","description":"Pantulan input","reference":["https://docs.example.com/xss"]},"matched-at":"https://example.com/?q=1","extracted-results":["<script>alert(1)</script>"],"curl-command":"curl 'https://example.com/?q=1'","timestamp":"2026-12-30T10:00:00Z"}"""
+        val finding = NucleiOutputParser.parseFinding(line)
+        assertNotNull(finding)
+        assertEquals("xss-reflected", finding!!.templateId)
+        assertEquals("Reflected XSS", finding.templateName)
+        assertEquals("high", finding.severity)
+        assertEquals("https://example.com/?q=1", finding.matchedAt)
+        assertTrue(finding.extracted.contains("script"))
+        assertTrue(finding.reference.contains("docs.example.com"))
+        assertTrue(NucleiOutputParser.formatTerminalLine(finding).contains("[HIGH]"))
+        assertEquals("critical", NucleiOutputParser.severityOf("[CRITICAL] test"))
+    }
+
+    @Test
+    fun knowledgeContainsAllRequiredFlagsAndTemplateCategories() {
+        val prompt = NucleiKnowledge.DEFAULT_SYSTEM_PROMPT
+        val flags = listOf(
+            "-u", "-l", "-t", "-tags", "-severity", "-type", "-etags", "-eid", "-id",
+            "-c", "-bs", "-rl", "-timeout", "-retries", "-H", "-proxy", "-fr", "-jsonl",
+            "-o", "-silent", "-nc", "-stats", "-duc", "-as", "-passive", "-headless"
+        )
+        flags.forEach { flag -> assertTrue("Flag $flag hilang", prompt.contains(flag)) }
+        listOf(
+            "http/cves", "http/vulnerabilities", "http/exposures", "http/misconfiguration",
+            "http/default-logins", "http/takeovers", "dns", "ssl", "network"
+        ).forEach { category -> assertTrue("Kategori $category hilang", prompt.contains(category)) }
+        assertTrue(prompt.contains("-rl 50"))
+        assertTrue(prompt.contains("-rl 10"))
+        assertTrue(prompt.contains("-rl 150"))
+        assertTrue(prompt.contains("-jsonl -silent -nc -duc"))
+    }
+
+    @Test
+    fun localProxyForwardsHttpAndConnect() {
+        val httpServer = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+        val httpThread = thread(isDaemon = true) {
+            runCatching {
+                httpServer.accept().use { socket ->
+                    readHeader(socket.getInputStream())
+                    val body = "hello-from-proxy"
+                    val response = "HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: text/plain\r\n" +
+                        "Content-Length: ${body.length}\r\n" +
+                        "Connection: close\r\n\r\n" +
+                        body
+                    socket.getOutputStream().write(response.toByteArray())
+                    socket.getOutputStream().flush()
+                }
+            }
+        }
+
+        val echoServer = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+        val echoThread = thread(isDaemon = true) {
+            runCatching {
+                echoServer.accept().use { socket ->
+                    socket.getInputStream().copyTo(socket.getOutputStream())
+                }
+            }
+        }
+
+        val proxy = LocalDnsProxy()
+        val proxyPort = proxy.start()
+        assertNotNull(proxyPort)
+        try {
+            val httpPort = httpServer.localPort
+            Socket("127.0.0.1", proxyPort!!).use { socket ->
+                socket.soTimeout = 5000
+                val request = "GET http://127.0.0.1:$httpPort/hello HTTP/1.1\r\n" +
+                    "Host: 127.0.0.1:$httpPort\r\n\r\n"
+                socket.getOutputStream().write(request.toByteArray())
+                socket.getOutputStream().flush()
+                val response = socket.getInputStream().readBytes().toString(Charsets.UTF_8)
+                assertTrue(response, response.contains("hello-from-proxy"))
+            }
+
+            Socket("127.0.0.1", proxyPort).use { socket ->
+                socket.soTimeout = 5000
+                val target = "127.0.0.1:${echoServer.localPort}"
+                val request = "CONNECT $target HTTP/1.1\r\nHost: $target\r\n\r\n"
+                socket.getOutputStream().write(request.toByteArray())
+                socket.getOutputStream().flush()
+                val header = readHeader(socket.getInputStream())
+                assertTrue(header, header.startsWith("HTTP/1.1 200"))
+                socket.getOutputStream().write("ping".toByteArray())
+                socket.getOutputStream().flush()
+                val echoed = ByteArray(4)
+                var read = 0
+                while (read < 4) {
+                    val n = socket.getInputStream().read(echoed, read, 4 - read)
+                    if (n < 0) break
+                    read += n
+                }
+                assertEquals("ping", String(echoed, 0, read))
+            }
+        } finally {
+            proxy.close()
+            httpServer.close()
+            httpThread.join(1000)
+            echoServer.close()
+            echoThread.join(1000)
+        }
+    }
+
+    private fun readHeader(input: InputStream): String {
+        val output = StringBuilder()
+        var p1 = -1
+        var p2 = -1
+        var p3 = -1
+        while (true) {
+            val current = input.read()
+            if (current < 0) break
+            output.append(current.toChar())
+            if (p3 == 13 && p2 == 10 && p1 == 13 && current == 10) break
+            p3 = p2
+            p2 = p1
+            p1 = current
+        }
+        return output.toString()
+    }
+}

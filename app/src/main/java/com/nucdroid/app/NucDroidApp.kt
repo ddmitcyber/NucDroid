@@ -1,0 +1,33 @@
+package com.nucdroid.app
+
+import android.app.Application
+import android.content.Context
+import com.nucdroid.app.ai.AiClient
+import com.nucdroid.app.data.ScanDraft
+import com.nucdroid.app.data.ScanRepository
+import com.nucdroid.app.data.SettingsStore
+import com.nucdroid.app.data.local.AppDatabase
+import com.nucdroid.app.nuclei.NucleiManager
+import com.nucdroid.app.nuclei.NucleiRunner
+import kotlinx.coroutines.flow.MutableStateFlow
+
+class NucDroidApp : Application() {
+    lateinit var container: AppContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        container = AppContainer(this)
+    }
+}
+
+class AppContainer(context: Context) {
+    val appContext: Context = context.applicationContext
+    val database: AppDatabase = AppDatabase.get(appContext)
+    val repository: ScanRepository = ScanRepository(database.scanDao())
+    val settingsStore: SettingsStore = SettingsStore(appContext)
+    val nucleiManager: NucleiManager = NucleiManager(appContext)
+    val nucleiRunner: NucleiRunner = NucleiRunner(appContext, nucleiManager)
+    val aiClient: AiClient = AiClient(settingsStore)
+    val scanDraft = MutableStateFlow<ScanDraft?>(null)
+}

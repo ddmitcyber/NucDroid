@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NucDroid</string>
+    <string name="scan_channel_name">Pemindaian NucDroid</string>
+    <string name="scan_channel_description">Notifikasi proses pemindaian Nuclei</string>
+</resources>

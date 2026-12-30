@@ -1,0 +1,57 @@
+package com.nucdroid.app.data.local
+
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "scans")
+data class ScanEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val target: String,
+    val prompt: String,
+    val command: String,
+    val createdAt: Long,
+    val findingCount: Int,
+    val status: String
+)
+
+@Entity(
+    tableName = "findings",
+    foreignKeys = [
+        ForeignKey(
+            entity = ScanEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["scanId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["scanId"]), Index(value = ["severity"])]
+)
+data class FindingEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val scanId: Long,
+    val templateId: String,
+    val templateName: String,
+    val severity: String,
+    val matchedAt: String,
+    val extracted: String,
+    val curl: String,
+    val description: String,
+    val reference: String,
+    val timestamp: String,
+    val rawJson: String
+)
+
+data class ParsedFinding(
+    val templateId: String,
+    val templateName: String,
+    val severity: String,
+    val matchedAt: String,
+    val extracted: String,
+    val curl: String,
+    val description: String,
+    val reference: String,
+    val timestamp: String,
+    val rawJson: String
+)

@@ -1,1 +1,179 @@
 # NucDroid
+
+Aplikasi Android native untuk pemindaian keamanan web berbasis binary **Nuclei ProjectDiscovery**. Pengguna tidak perlu menulis perintah shell: cukup menulis prompt bahasa natural, AI mengubahnya menjadi perintah `nuclei`, pengguna mengonfirmasi, lalu scan berjalan di background.
+
+- **Package:** `com.nucdroid.app`
+- **Min SDK:** 26 (Android 8.0)
+- **Target/Compile SDK:** 34 (Android 14)
+- **Bahasa:** Kotlin + Jetpack Compose Material 3
+- **Tema:** hitam + hijau neon
+
+## Fitur
+
+- **Home / AI Scan** — status Nuclei (Ready/Not Found), versi, jumlah template, prompt besar, chip contoh (XSS, SQLi, CVE, Exposed Files, Takeover, Full Scan), streaming respons AI, kotak perintah monospace yang bisa diedit, RUN/STOP, terminal realtime berwarna per severity.
+- **Manual Mode** — tab kecil di Home untuk mengetik target dan flag Nuclei sendiri; perintah tetap divalidasi dan default dari Settings ditambahkan otomatis.
+- **Results** — parsing JSONL menjadi daftar temuan, filter severity, pencarian, detail temuan, copy, share, export JSONL, dan **Analyze with AI**.
+- **History** — riwayat scan dari Room (target, prompt, command, tanggal, jumlah temuan), scan ulang, dan hapus.
+- **Templates** — 9 kategori template beserta jumlahnya, update template, daftar file YAML, dan viewer isi YAML.
+- **Settings** — Base URL, API Key terenkripsi, Fetch Models, Test Connection, temperature, max tokens, system prompt, serta default Nuclei (rate limit, concurrency, timeout, retries, proxy, custom header).
+- **Background scan** — Foreground Service dengan notifikasi dan tombol STOP.
+
+## Struktur Project
+
+```
+app/src/main/java/com/nucdroid/app/
+├── ai/            NucleiKnowledge, AiClient, PromptCommandParser, CommandValidator
+├── data/          SettingsStore (EncryptedSharedPreferences), ScanRepository, ExportUtils
+│   └── local/     Room: AppDatabase, ScanDao, ScanEntity, FindingEntity
+├── nuclei/        NucleiManager, NucleiRunner, NucleiOutputParser, LocalDnsProxy, ScanStateHolder
+├── service/       ScanService (foreground service + notifikasi)
+├── viewmodel/     Home, Results, History, Templates, Settings, factory
+└── ui/            tema, komponen, layar Compose, navigasi
+```
+
+## Build APK Debug
+
+Prasyarat: JDK 17, Android SDK Platform 34, Build-Tools 34.0.0. Gradle wrapper sudah disertakan.
+
+```bash
+export JAVA_HOME=/path/ke/jdk-17
+export ANDROID_HOME=/path/ke/android-sdk
+./gradlew assembleDebug
+```
+
+APK dihasilkan di:
+
+```
+app/build/outputs/apk/debug/app-debug.apk
+```
+
+Perintah lain:
+
+```bash
+./gradlew testDebugUnitTest   # unit test validator, parser, dan local DNS proxy
+./gradlew lintDebug           # Android lint
+```
+
+## Binary Nuclei
+
+Binary yang dipakai adalah rilis resmi **linux/arm64 static** (rilis resmi Nuclei tidak menyediakan asset `android/arm64`). Binary sudah diletakkan di:
+
+```
+app/src/main/jniLibs/arm64-v8a/libnuclei.so
+```
+
+File tersebut adalah binary `nuclei` v3.11.1 yang di-rename menjadi `libnuclei.so`. `AndroidManifest.xml` sudah memakai `android:extractNativeLibs="true"`, dan `app/build.gradle.kts` memakai `useLegacyPackaging = true`.
+
+Jika ingin mengganti binary secara manual:
+
+1. Unduh `nuclei_<versi>_linux_arm64.zip` dari [GitHub ProjectDiscovery/nuclei](https://github.com/projectdiscovery/nuclei/releases).
+2. Ekstrak file `nuclei` dari zip.
+3. Salin menjadi `app/src/main/jniLibs/arm64-v8a/libnuclei.so` (pastikan executable: `chmod +x`).
+4. Build ulang APK.
+
+Binary dijalankan langsung dengan `ProcessBuilder` dari `applicationInfo.nativeLibraryDir + "/libnuclei.so"` (bukan `sh -c`). Environment proses memakai `HOME=filesDir`, `TMPDIR=cacheDir`, dan `SSL_CERT_FILE=filesDir/cacert.pem`.
+
+> Jika repository di-clone memakai Git LFS, jalankan `git lfs install && git lfs pull` agar `libnuclei.so` ikut terunduh.
+
+### Update Nuclei dari aplikasi
+
+Tombol **Update Nuclei** mengambil rilis terbaru dari GitHub API `ProjectDiscovery/nuclei`, memilih asset `android_arm64` bila ada atau fallback `linux_arm64`, lalu mengunduhnya dengan progress. Binary dipasang ke `nativeLibraryDir` bila direktori tersebut bisa ditulis; jika tidak, ke `filesDir/bin/libnuclei.so`.
+
+Catatan Android 10+: eksekusi file dari direktori aplikasi yang writable dapat diblokir oleh kebijakan W^X. Bila itu terjadi, aplikasi mendeteksinya, memberi pesan yang jelas, dan tetap memakai binary bawaan dari `nativeLibraryDir`. Untuk benar-benar mengganti binary bawaan, ganti `libnuclei.so` lalu build ulang APK.
+
+### Update Templates
+
+Tombol **Update Templates** menjalankan:
+
+```
+libnuclei.so -update-templates -nc
+```
+
+dengan `HOME=filesDir`, sehingga template tersimpan di `filesDir/nuclei-templates`. Flag `-duc` sengaja **tidak** dipakai di sini karena pada Nuclei 3.x flag tersebut membuat update template dilewati.
+
+## Menjalankan Pertama Kali
+
+1. Install APK debug.
+2. Izinkan notifikasi (Android 13+) agar notifikasi scan background tampil.
+3. Buka **Home**. Jika status **Nuclei Ready** dan jumlah template masih 0, tekan **Update Templates**. Tunggu sampai selesai.
+4. Buka **Settings**, isi konfigurasi AI, lalu kembali ke **Home**.
+
+## Mengisi API Key, Base URL, dan Fetch Model
+
+Di **Settings → Koneksi AI**:
+
+| Provider | Base URL |
+|---|---|
+| OpenAI | `https://api.openai.com/v1` |
+| OpenRouter | `https://openrouter.ai/api/v1` |
+| Groq | `https://api.groq.com/openai/v1` |
+| Ollama (emulator Android) | `http://10.0.2.2:11434/v1` |
+| Ollama (perangkat fisik) | `http://<IP-LAN>:11434/v1` |
+
+Langkah:
+
+1. Isi **Base URL**.
+2. Isi **API Key** (field password, disimpan dengan `EncryptedSharedPreferences`). Untuk Ollama lokal boleh dikosongkan.
+3. Tekan **Fetch Models**. Aplikasi memanggil `GET {baseUrl}/models` dengan header `Authorization: Bearer <APIKEY>` bila key diisi.
+4. Pilih model dari dropdown, atau ketik nama model secara manual.
+5. Tekan **Test Connection** untuk memastikan koneksi dan daftar model.
+6. Atur Temperature, Max Tokens, System Prompt, dan default Nuclei bila perlu.
+7. Tekan **Simpan Pengaturan**.
+
+Chat memakai endpoint OpenAI-compatible `POST {baseUrl}/chat/completions` dengan `stream=true`.
+
+## Contoh Prompt Pertama
+
+```text
+scan https://example.com cari xss dan sqli severity high critical
+```
+
+Contoh lain:
+
+```text
+scan https://example.com cek kerentanan CVE terbaru severity high critical
+scan https://example.com cari exposed files dan sensitive files severity medium high critical
+scan https://example.com cek subdomain takeover severity high critical
+scan https://example.com lakukan full scan semua kategori severity medium high critical dengan rate cepat
+```
+
+Alur:
+
+1. Tulis prompt lalu tekan **GENERATE COMMAND**.
+2. AI streaming mengembalikan JSON:
+   ```json
+   {"command":"nuclei -u https://example.com -tags xss,sqli -severity high,critical -rl 50 -c 25 -timeout 10 -jsonl -silent -nc -duc","explanation":"...","risk":"medium"}
+   ```
+3. Perintah tampil di kotak monospace dan bisa diedit.
+4. Tekan **RUN**, periksa dialog konfirmasi, lalu **JALANKAN SCAN**.
+5. Terminal menampilkan output realtime. Tekan **STOP** untuk menghentikan.
+6. Buka **Results** untuk melihat temuan, lalu tekan **ANALYZE WITH AI** untuk ringkasan, dampak, dan rekomendasi.
+
+## Keamanan Perintah
+
+Sebelum dijalankan, perintah divalidasi oleh `CommandValidator`:
+
+- Harus diawali token `nuclei`.
+- Menolak `;`, `&&`, `||`, `|`, backtick, `$(`, `$`, `>`, `<`, `&`, dan baris baru.
+- Menolak perintah selain Nuclei.
+- Menolak flag berbahaya seperti `-update-templates`, `-version`, `-h`, `-o`, dan `-output` pada mode scan.
+- Wajib memiliki target `-u`/`-target`/`-l`.
+- Selalu menambahkan `-jsonl -silent -nc -duc` bila belum ada.
+- Menambahkan default dari Settings hanya jika flag terkait belum ada.
+
+Proses dijalankan dengan `ProcessBuilder` sebagai argumen terpisah, tanpa shell.
+
+## Catatan Teknis
+
+- **CA bundle:** binary Nuclei adalah build Linux, sehingga tidak otomatis memakai CA store Android. Aplikasi membawa `assets/cacert.pem`, menyalinnya ke `filesDir/cacert.pem`, dan mengisi `SSL_CERT_FILE` agar request HTTPS dan update template bisa memverifikasi sertifikat.
+- **DNS lokal:** resolver Go pada build Linux membaca `/etc/resolv.conf`, yang tidak tersedia untuk aplikasi Android. Saat scan HTTP/HTTPS (atau update template), NucDroid menyalakan proxy loopback sementara `LocalDnsProxy` yang meng-resolve hostname memakai resolver Android. Untuk scan, proxy diinjeksi sebagai `-proxy http://127.0.0.1:<port>` bila pengguna tidak mengisi proxy sendiri. Protokol `dns`/`network`/`ssl` yang tidak melewati HTTP proxy dapat membutuhkan resolver tambahan.
+- **AI JSON:** AI diminta membalas hanya JSON valid. Parser tetap toleran terhadap code fence dan fallback perintah polos yang diawali `nuclei`.
+- **Database:** Room menyimpan `scans` dan `findings` dengan foreign key cascade; menghapus riwayat scan menghapus temuannya.
+- **API Key:** disimpan di `EncryptedSharedPreferences` (AES256-GCM untuk value, AES256-SIV untuk key).
+
+## Batasan
+
+- Satu target `-u` per scan melalui UI; flag `-l` tetap dikenali oleh validator tetapi tidak ada pemilih file daftar target.
+- Template headless membutuhkan browser/headless engine tambahan yang tidak dibundel.
+- Analyze with AI membutuhkan provider yang kompatibel dengan OpenAI Chat Completions.
+- Kualitas perintah bergantung pada model AI yang dipilih; pengguna tetap dapat mengedit perintah sebelum RUN.
