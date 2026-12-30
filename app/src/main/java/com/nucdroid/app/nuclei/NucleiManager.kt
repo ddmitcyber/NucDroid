@@ -216,13 +216,18 @@ class NucleiManager(private val context: Context) {
 
     fun countTemplates(): Int = cachedTemplateCount()
 
-    /** Perkiraan jumlah file template untuk daftar folder absolut, diambil dari cache. */
+    /**
+     * Perkiraan jumlah file template untuk daftar path absolut (folder atau file
+     * spesifik), diambil dari cache. Path file dihitung 1.
+     */
     fun templateCountForFolders(paths: List<String>): Int {
         if (paths.isEmpty()) return 0
         val cache = templateCacheStore.cachedOrLoad()
         val root = templatesDir.absolutePath.trimEnd('/')
         return paths.distinct().sumOf { path ->
             val normalized = path.trimEnd('/')
+            val file = File(normalized)
+            if (file.isFile && file.extension.lowercase() in setOf("yaml", "yml")) return@sumOf 1
             val rel = when {
                 normalized == root -> ""
                 normalized.startsWith("$root/") -> normalized.removePrefix("$root/")
@@ -267,18 +272,34 @@ class NucleiManager(private val context: Context) {
     }
 
     /**
-     * Folder preset yang ada dan yang dilewati. Subfolder yang tidak ada pada
-     * versi template pengguna dilewati tanpa membuat aplikasi crash.
+     * Path preset yang ada dan yang dilewati. Untuk preset berbasis file
+     * (Cepat), file spesifik dicek dulu; bila tidak ada, dicari file bernama
+     * mirip di subfolder yang sama. Subfolder/file yang tidak ada dilewati
+     * tanpa membuat aplikasi crash.
      */
     fun resolvePresetPaths(preset: TemplatePreset): Pair<List<File>, List<String>> {
         val existing = mutableListOf<File>()
         val skipped = mutableListOf<String>()
+        if (preset.files.isNotEmpty()) {
+            preset.files.forEach { rel ->
+                val file = resolvePresetFile(rel)
+                if (file != null) existing.add(file) else skipped.add(rel)
+            }
+            return existing to skipped
+        }
         preset.folders.forEach { rel ->
             val dir = File(templatesDir, rel)
             if (dir.isDirectory && hasAnyEntry(dir)) existing.add(dir) else skipped.add(rel)
         }
         return existing to skipped
     }
+
+    /**
+     * Mencari file template preset relatif terhadap templatesDir. Urutan:
+     * path persis (.yaml lalu .yml), nama sama tanpa ekstensi, nama yang
+     * mengandung nama target, lalu kemiripan token nama file di folder itu.
+     */
+    fun resolvePresetFile(rel: String): File? = resolveFileIn(templatesDir, rel)
 
     /**
      * Menentukan path template yang dipakai untuk sebuah perintah. Untuk preset
@@ -698,6 +719,49 @@ class NucleiManager(private val context: Context) {
          * dengan -tags (mis. tech,misconfig,exposure) dipilih subfolder yang sempit
          * supaya Nuclei tidak memuat seluruh 14.955 template.
          */
+        /**
+         * Mencari file template preset relatif terhadap root. Urutan: path
+         * persis (.yaml lalu .yml), nama sama tanpa ekstensi, nama yang
+         * mengandung nama target, lalu kemiripan token nama file di folder itu.
+         */
+        fun resolveFileIn(root: File, rel: String): File? {
+            val exact = File(root, rel)
+            if (exact.isFile) return exact
+            if (rel.endsWith(".yaml", ignoreCase = true)) {
+                val yml = File(root, rel.dropLast(5) + ".yml")
+                if (yml.isFile) return yml
+            }
+            val parent = exact.parentFile ?: return null
+            if (!parent.isDirectory) return null
+            val target = exact.nameWithoutExtension.lowercase()
+            val targetKey = target.replace("-", "").replace("_", "")
+            val candidates = runCatching {
+                parent.listFiles { file ->
+                    file.isFile && file.extension.lowercase() in setOf("yaml", "yml")
+                }?.toList().orEmpty()
+            }.getOrDefault(emptyList())
+            if (candidates.isEmpty()) return null
+
+            candidates.firstOrNull { file ->
+                file.nameWithoutExtension.lowercase().replace("-", "").replace("_", "") == targetKey
+            }?.let { return it }
+
+            candidates.firstOrNull { file ->
+                val key = file.nameWithoutExtension.lowercase().replace("-", "").replace("_", "")
+                key.contains(targetKey) || targetKey.contains(key)
+            }?.let { return it }
+
+            val targetTokens = target.split('-', '_').filter { it.isNotBlank() }.toSet()
+            return candidates.map { file ->
+                val tokens = file.nameWithoutExtension.lowercase().split('-', '_').filter { it.isNotBlank() }.toSet()
+                val overlap = targetTokens.intersect(tokens).size.toDouble() /
+                    targetTokens.size.coerceAtLeast(1)
+                file to overlap
+            }.filter { it.second >= 0.6 }
+                .maxByOrNull { it.second }
+                ?.first
+        }
+
         fun resolveTemplatePaths(root: File, command: String): List<String> {
             val rootPath = root.absolutePath.trimEnd('/')
             if (!root.isDirectory) return listOf(rootPath)

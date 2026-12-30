@@ -2,6 +2,7 @@ package com.nucdroid.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -66,7 +67,8 @@ import com.nucdroid.app.viewmodel.NucDroidViewModelFactory
 @Composable
 fun HistoryScreen(
     factory: NucDroidViewModelFactory,
-    onRescanReady: () -> Unit
+    onRescanReady: () -> Unit,
+    onOpenResults: () -> Unit
 ) {
     val viewModel: HistoryViewModel = viewModel(factory = factory)
     val scans by viewModel.scans.collectAsStateWithLifecycle()
@@ -103,6 +105,9 @@ fun HistoryScreen(
             items(items = scans, key = { it.id }) { scan ->
                 HistoryCard(
                     scan = scan,
+                    onOpen = {
+                        viewModel.openResults(scan.id) { onOpenResults() }
+                    },
                     onRescan = {
                         viewModel.rescan(scan) { onRescanReady() }
                     },
@@ -158,6 +163,7 @@ fun HistoryScreen(
 @Composable
 private fun HistoryCard(
     scan: ScanEntity,
+    onOpen: () -> Unit,
     onRescan: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -168,7 +174,7 @@ private fun HistoryCard(
         "FAILED" -> CriticalRed
         else -> TextMuted
     }
-    NeonCard {
+    NeonCard(modifier = Modifier.clickable(onClick = onOpen)) {
         Row(verticalAlignment = Alignment.Top) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -240,11 +246,18 @@ private fun HistoryCard(
             }
         }
         Spacer(Modifier.height(4.dp))
-        NeonOutlineButton(
-            text = "SCAN ULANG",
-            onClick = onRescan,
-            modifier = Modifier.fillMaxWidth(),
-            icon = Icons.Default.Refresh
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            NeonOutlineButton(
+                text = "LIHAT HASIL",
+                onClick = onOpen,
+                modifier = Modifier.weight(1f)
+            )
+            NeonOutlineButton(
+                text = "SCAN ULANG",
+                onClick = onRescan,
+                modifier = Modifier.weight(1f),
+                icon = Icons.Default.Refresh
+            )
+        }
     }
 }

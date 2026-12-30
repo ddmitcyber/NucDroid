@@ -225,6 +225,80 @@ class CoreLogicTest {
     }
 
     @Test
+    fun parserReadsMinuteDurationFormats() {
+        assertEquals(60_000L, NucleiOutputParser.parseNucleiDurationMs("[INF] Scan completed in 1m. 0 matches found."))
+        assertEquals(90_000L, NucleiOutputParser.parseNucleiDurationMs("[INF] Scan completed in 1m30s. 0 matches found."))
+        assertEquals(125_500L, NucleiOutputParser.parseNucleiDurationMs("[INF] Scan completed in 2m5.5s. 0 matches found."))
+        assertEquals(10_100L, NucleiOutputParser.parseNucleiDurationMs("[INF] Scan completed in 10.1s. 0 matches found."))
+        assertEquals(112L, NucleiOutputParser.parseNucleiDurationMs("[INF] Scan completed in 112ms. 0 matches found."))
+    }
+
+    @Test
+    fun findingTimestampFormattedInDeviceTimezone() {
+        val original = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Jakarta"))
+            assertEquals(
+                "30 Des 2026 • 13:17 WIB",
+                com.nucdroid.app.ui.formatFindingTimestamp("2026-12-30T06:17:57.43465109Z")
+            )
+        } finally {
+            java.util.TimeZone.setDefault(original)
+        }
+    }
+
+    @Test
+    fun findingsGroupedByTemplateAndMatchedAt() {
+        val findings = listOf(
+            findingEntity(1, "http-missing-security-headers", "HTTP Missing Security Headers", "info", "https://demo.testfire.net", "matcher: x-frame-options"),
+            findingEntity(2, "http-missing-security-headers", "HTTP Missing Security Headers", "info", "https://demo.testfire.net", "matcher: content-security-policy"),
+            findingEntity(3, "tech-detect", "Tech Detection", "info", "https://demo.testfire.net", ""),
+            findingEntity(4, "xss", "XSS", "high", "https://demo.testfire.net/?q=1", "")
+        )
+        val groups = com.nucdroid.app.viewmodel.groupFindings(findings)
+        assertEquals(3, groups.size)
+        assertEquals("high", groups.first().severity)
+        val headerGroup = groups.first { it.templateId == "http-missing-security-headers" }
+        assertEquals(2, headerGroup.findings.size)
+        assertEquals(listOf("x-frame-options", "content-security-policy"), headerGroup.matchers)
+    }
+
+    @Test
+    fun quickPresetHasSevenSpecificTemplateFiles() {
+        val preset = com.nucdroid.app.nuclei.TemplatePreset.QUICK
+        assertEquals(7, preset.files.size)
+        assertTrue(preset.files.contains("http/technologies/tech-detect.yaml"))
+        assertTrue(preset.files.contains("http/misconfiguration/http-missing-security-headers.yaml"))
+        assertEquals("Cepat", preset.label)
+        assertEquals("Kerentanan", com.nucdroid.app.nuclei.TemplatePreset.VULNERABILITIES.label)
+        assertFalse(com.nucdroid.app.nuclei.TemplatePreset.VULNERABILITIES.flags.contains("info"))
+    }
+
+    @Test
+    fun presetFileResolutionFindsExactAndSimilarNames() {
+        val root = java.nio.file.Files.createTempDirectory("nucdroid-files").toFile()
+        try {
+            val dir = java.io.File(root, "http/technologies").apply { mkdirs() }
+            java.io.File(dir, "tech-detect.yaml").writeText("id: tech")
+            java.io.File(dir, "waf-detect.yml").writeText("id: waf")
+            val fuzzyDir = java.io.File(root, "http/exposures/backups").apply { mkdirs() }
+            java.io.File(fuzzyDir, "zip-backup-files.yaml").writeText("id: backup")
+            val exact = com.nucdroid.app.nuclei.NucleiManager.resolveFileIn(root, "http/technologies/tech-detect.yaml")
+            assertNotNull(exact)
+            assertEquals("tech-detect.yaml", exact!!.name)
+            val yml = com.nucdroid.app.nuclei.NucleiManager.resolveFileIn(root, "http/technologies/waf-detect.yaml")
+            assertNotNull(yml)
+            assertEquals("waf-detect.yml", yml!!.name)
+            val fuzzy = com.nucdroid.app.nuclei.NucleiManager.resolveFileIn(root, "http/exposures/backups/backup-files.yaml")
+            assertNotNull(fuzzy)
+            assertEquals("zip-backup-files.yaml", fuzzy!!.name)
+            assertEquals(null, com.nucdroid.app.nuclei.NucleiManager.resolveFileIn(root, "http/technologies/tidak-ada-sama-sekali.yaml"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun validatorSupportsNarrowTemplatePathsAndKeepsThemInRunner() {
         val httpTech = "$templatesPath/http/technologies"
         val httpMisconfig = "$templatesPath/http/misconfiguration"
@@ -266,7 +340,7 @@ class CoreLogicTest {
 
     @Test
     fun quickPresetUsesNarrowFoldersWithoutTagsAndRetriesZero() {
-        val preset = com.nucdroid.app.nuclei.TemplatePreset.QUICK_TEST
+        val preset = com.nucdroid.app.nuclei.TemplatePreset.QUICK
         assertEquals(
             listOf("http/technologies", "http/misconfiguration", "http/exposures"),
             preset.folders
@@ -280,7 +354,7 @@ class CoreLogicTest {
 
     @Test
     fun quickPresetCommandHasNoTagsAndKeepsNarrowTemplatePaths() {
-        val preset = com.nucdroid.app.nuclei.TemplatePreset.QUICK_TEST
+        val preset = com.nucdroid.app.nuclei.TemplatePreset.QUICK
         val prepared = CommandValidator.prepareManual(
             "testphp.vulnweb.com",
             preset.flags,
@@ -503,4 +577,26 @@ class CoreLogicTest {
         }
         return output.toString()
     }
+
+    private fun findingEntity(
+        id: Long,
+        templateId: String,
+        templateName: String,
+        severity: String,
+        matchedAt: String,
+        extracted: String
+    ) = com.nucdroid.app.data.local.FindingEntity(
+        id = id,
+        scanId = 1L,
+        templateId = templateId,
+        templateName = templateName,
+        severity = severity,
+        matchedAt = matchedAt,
+        extracted = extracted,
+        curl = "",
+        description = "",
+        reference = "",
+        timestamp = "2026-12-30T06:17:57.43465109Z",
+        rawJson = "{}"
+    )
 }

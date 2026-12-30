@@ -607,7 +607,8 @@ fun SmallActionChip(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    selected: Boolean = false
+    selected: Boolean = false,
+    dimmed: Boolean = false
 ) {
     Surface(
         modifier = modifier,
@@ -620,7 +621,11 @@ fun SmallActionChip(
             text = text,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             style = MaterialTheme.typography.labelSmall,
-            color = if (selected) Color(0xFF001A00) else TextSecondary,
+            color = when {
+                selected -> Color(0xFF001A00)
+                dimmed -> TextMuted.copy(alpha = 0.55f)
+                else -> TextSecondary
+            },
             fontWeight = FontWeight.Bold
         )
     }

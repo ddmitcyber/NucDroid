@@ -8,26 +8,47 @@ object NucleiOutputParser {
 
     private val severityRegex = Regex("\\[(critical|high|medium|low|info)]", RegexOption.IGNORE_CASE)
     private val nucleiDurationRegex = Regex(
-        "Scan completed in\\s+([0-9]+(?:\\.[0-9]+)?)\\s*(ns|us|µs|μs|ms|s)\\b",
+        "Scan completed in\\s+([0-9][0-9.,]*(?:ns|us|µs|μs|ms|s|m|h)(?:[0-9][0-9.,]*(?:ns|us|µs|μs|ms|s|m|h))*)",
+        RegexOption.IGNORE_CASE
+    )
+    private val durationPartRegex = Regex(
+        "([0-9]+(?:[.,][0-9]+)?)(ns|us|µs|μs|ms|s|m|h)",
         RegexOption.IGNORE_CASE
     )
 
     /**
-     * Mengambil durasi scan internal Nuclei dari log seperti
-     * "Scan completed in 114.345307ms. 1 matches found." -> 114 ms.
+     * Mengambil durasi scan internal Nuclei dari log Go duration, misalnya
+     * "Scan completed in 114.345307ms." -> 114 ms,
+     * "Scan completed in 10.1s." -> 10100 ms,
+     * "Scan completed in 1m." -> 60000 ms,
+     * "Scan completed in 1m30s." -> 90000 ms,
+     * "Scan completed in 2m5.5s." -> 125500 ms.
      */
     fun parseNucleiDurationMs(line: String): Long? {
         val match = nucleiDurationRegex.find(line) ?: return null
-        val value = match.groupValues[1].toDoubleOrNull() ?: return null
-        val unit = match.groupValues[2].lowercase()
-        val ms = when (unit) {
-            "ns" -> value / 1_000_000.0
-            "us", "µs", "μs" -> value / 1_000.0
-            "ms" -> value
-            "s" -> value * 1_000.0
-            else -> return null
+        return parseGoDurationMs(match.groupValues[1])
+    }
+
+    /** Parser Go duration (rangkaian angka+unit: ns, us, ms, s, m, h). */
+    fun parseGoDurationMs(text: String): Long? {
+        var totalMs = 0.0
+        var matched = false
+        durationPartRegex.findAll(text.lowercase()).forEach { part ->
+            matched = true
+            val value = part.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return@forEach
+            val unitMs = when (part.groupValues[2]) {
+                "ns" -> 1.0 / 1_000_000.0
+                "us", "µs", "μs" -> 1.0 / 1_000.0
+                "ms" -> 1.0
+                "s" -> 1_000.0
+                "m" -> 60_000.0
+                "h" -> 3_600_000.0
+                else -> 0.0
+            }
+            totalMs += value * unitMs
         }
-        return ms.coerceAtLeast(0.0).toLong()
+        if (!matched) return null
+        return totalMs.coerceAtLeast(0.0).toLong()
     }
 
     /**

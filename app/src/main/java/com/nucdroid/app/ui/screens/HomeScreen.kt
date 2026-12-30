@@ -752,48 +752,58 @@ private fun ManualSection(
     )
 
     Spacer(Modifier.height(10.dp))
-    SectionLabel("Preset Cepat")
+    SectionLabel("Preset Scan")
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        PromptChip(text = "Cepat (Tes)", onClick = viewModel::applyQuickTestPreset)
-        PromptChip(text = "Web Umum", onClick = viewModel::applyWebCommonPreset)
+        PromptChip(text = "Cepat", onClick = viewModel::applyQuickTestPreset)
+        PromptChip(text = "Kerentanan", onClick = viewModel::applyVulnerabilitiesPreset)
+        PromptChip(text = "Misconfig + Exposure", onClick = viewModel::applyMisconfigExposurePreset)
         PromptChip(text = "CVE", onClick = viewModel::applyCvePreset)
-        PromptChip(
-            text = "XSS + SQLi",
-            onClick = {
-                viewModel.onManualFlagsChange(
-                    "-tags xss,sqli -severity info,low,medium,high,critical -rl 50 -c 25 -timeout 10"
-                )
-            }
-        )
-        PromptChip(
-            text = "Stealth",
-            onClick = {
-                viewModel.onManualFlagsChange(
-                    "-tags cve,xss,sqli,exposure -severity info,low,medium,high,critical -rl 10 -c 10 -timeout 10"
-                )
-            }
-        )
-        PromptChip(
-            text = "Agresif",
-            onClick = {
-                viewModel.onManualFlagsChange(
-                    "-tags cve,xss,sqli,exposure,misconfig,takeover,default-login -severity info,low,medium,high,critical -rl 150 -c 50 -timeout 10"
-                )
-            }
-        )
+        PromptChip(text = "Default Login", onClick = viewModel::applyDefaultLoginPreset)
+    }
+    if (ui.presetEstimate != null) {
+        Spacer(Modifier.height(8.dp))
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = NeonTeal.copy(alpha = 0.08f),
+            border = BorderStroke(1.dp, NeonTeal.copy(alpha = 0.35f))
+        ) {
+            Text(
+                text = "Perkiraan: ${ui.presetEstimate}",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = NeonTeal,
+                lineHeight = 17.sp
+            )
+        }
     }
     if (ui.presetNote != null) {
         Spacer(Modifier.height(6.dp))
-        Text(
-            text = ui.presetNote,
-            style = MaterialTheme.typography.bodySmall,
-            color = HighOrange,
-            lineHeight = 17.sp
-        )
+        val noteColor = if (ui.presetWarningLevel == com.nucdroid.app.nuclei.TemplatePreset.WarningLevel.YELLOW) {
+            MediumYellow
+        } else {
+            HighOrange
+        }
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = noteColor.copy(alpha = 0.10f),
+            border = BorderStroke(1.dp, noteColor.copy(alpha = 0.4f))
+        ) {
+            Text(
+                text = ui.presetNote,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = noteColor,
+                lineHeight = 17.sp
+            )
+        }
     }
 
     Spacer(Modifier.height(10.dp))
@@ -942,6 +952,15 @@ private fun ConfirmScanDialog(
                             lineHeight = 18.sp
                         )
                     }
+                }
+                if (pending.presetEstimate != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Perkiraan: ${pending.presetEstimate}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NeonTeal,
+                        lineHeight = 18.sp
+                    )
                 }
                 if (pending.presetNote != null) {
                     Spacer(Modifier.height(10.dp))

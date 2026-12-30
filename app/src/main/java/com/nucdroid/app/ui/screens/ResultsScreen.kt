@@ -38,6 +38,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -60,22 +63,26 @@ import com.nucdroid.app.ui.components.NeonButton
 import com.nucdroid.app.ui.components.NeonCard
 import com.nucdroid.app.ui.components.NeonOutlineButton
 import com.nucdroid.app.ui.components.ScreenHeader
-import com.nucdroid.app.ui.components.SectionLabel
 import com.nucdroid.app.ui.components.SeverityBadge
 import com.nucdroid.app.ui.components.SmallActionChip
+import com.nucdroid.app.ui.components.StatusBadge
 import com.nucdroid.app.ui.components.neonTextFieldColors
+import com.nucdroid.app.ui.formatFindingTimestamp
 import com.nucdroid.app.ui.formatTimestamp
 import com.nucdroid.app.ui.theme.BorderGreen
 import com.nucdroid.app.ui.theme.CriticalRed
 import com.nucdroid.app.ui.theme.NeonGreen
+import com.nucdroid.app.ui.theme.NeonTeal
 import com.nucdroid.app.ui.theme.SurfaceDark
 import com.nucdroid.app.ui.theme.SurfaceVariantDark
 import com.nucdroid.app.ui.theme.TextMuted
 import com.nucdroid.app.ui.theme.TextPrimary
 import com.nucdroid.app.ui.theme.TextSecondary
 import com.nucdroid.app.viewmodel.AnalysisState
+import com.nucdroid.app.viewmodel.FindingGroup
 import com.nucdroid.app.viewmodel.NucDroidViewModelFactory
 import com.nucdroid.app.viewmodel.ResultsViewModel
+import com.nucdroid.app.viewmodel.matcherLabel
 
 private val SEVERITY_FILTERS = listOf(
     null to "Semua",
@@ -92,6 +99,7 @@ fun ResultsScreen(factory: NucDroidViewModelFactory) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    var expanded by remember { mutableStateOf(setOf<String>()) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -150,6 +158,58 @@ fun ResultsScreen(factory: NucDroidViewModelFactory) {
             }
         }
 
+        // Filter sesi scan: default sesi terakhir, bisa semua atau sesi tertentu.
+        item {
+            NeonCard(background = SurfaceDark, padding = 12.dp) {
+                Text(
+                    text = "SESI SCAN",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NeonGreen,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(4.dp))
+                val scopeLabel = when {
+                    ui.showingAll -> "Semua temuan dari ${ui.scans.size} sesi"
+                    ui.activeScan != null ->
+                        "${ui.activeScan!!.target} • ${formatTimestamp(ui.activeScan!!.createdAt)}"
+                    else -> "Belum ada sesi scan"
+                }
+                Text(
+                    text = scopeLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SmallActionChip(
+                        text = "Terakhir",
+                        selected = ui.filter == null,
+                        onClick = { viewModel.showLatest() }
+                    )
+                    SmallActionChip(
+                        text = "Semua (${ui.overallCount})",
+                        selected = ui.showingAll,
+                        onClick = { viewModel.showAll() }
+                    )
+                    ui.scans.take(8).forEach { scan ->
+                        val selected = !ui.showingAll && ui.activeScan?.id == scan.id
+                        SmallActionChip(
+                            text = "${scan.target.take(22)} • ${formatTimestamp(scan.createdAt)}",
+                            selected = selected,
+                            onClick = { viewModel.showScan(scan.id) }
+                        )
+                    }
+                }
+            }
+        }
+
         item {
             OutlinedTextField(
                 value = ui.query,
@@ -181,9 +241,15 @@ fun ResultsScreen(factory: NucDroidViewModelFactory) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SEVERITY_FILTERS.forEach { (value, label) ->
+                    val count = if (value == null) {
+                        ui.queryMatchedCount
+                    } else {
+                        ui.severityCounts[value] ?: 0
+                    }
                     SmallActionChip(
-                        text = label,
+                        text = "$label ($count)",
                         selected = ui.severity == value,
+                        dimmed = count == 0,
                         onClick = { viewModel.setSeverity(value) }
                     )
                 }
@@ -192,27 +258,39 @@ fun ResultsScreen(factory: NucDroidViewModelFactory) {
 
         item {
             Text(
-                text = "Menampilkan ${ui.filtered.size} dari ${ui.all.size} temuan",
+                text = ui.summary,
                 style = MaterialTheme.typography.labelSmall,
-                color = TextMuted
+                color = TextSecondary,
+                fontWeight = FontWeight.Bold
             )
         }
 
-        if (ui.filtered.isEmpty()) {
+        if (ui.groups.isEmpty()) {
             item {
                 EmptyState(
                     icon = Icons.Default.Search,
                     title = if (ui.all.isEmpty()) "Belum ada temuan" else "Tidak ada temuan yang cocok",
-                    subtitle = if (ui.all.isEmpty()) {
-                        "Jalankan scan dari Home. Temuan akan otomatis muncul di sini setelah scan selesai."
-                    } else {
-                        "Ubah filter severity atau kata pencarian untuk melihat temuan lain."
+                    subtitle = when {
+                        ui.all.isEmpty() && ui.overallCount > 0 ->
+                            "Sesi ini tidak punya temuan. Pilih 'Semua' atau sesi lain di atas."
+                        ui.all.isEmpty() ->
+                            "Jalankan scan dari Home. Temuan akan otomatis muncul di sini setelah scan selesai."
+                        else ->
+                            "Ubah filter severity atau kata pencarian untuk melihat temuan lain."
                     }
                 )
             }
         } else {
-            items(items = ui.filtered, key = { it.id }) { finding ->
-                FindingCard(finding = finding, onClick = { viewModel.selectFinding(finding) })
+            items(items = ui.groups, key = { it.key }) { group ->
+                val isExpanded = group.key in expanded
+                FindingGroupCard(
+                    group = group,
+                    expanded = isExpanded,
+                    onToggle = {
+                        expanded = if (isExpanded) expanded - group.key else expanded + group.key
+                    },
+                    onFindingClick = { viewModel.selectFinding(it) }
+                )
             }
         }
     }
@@ -252,26 +330,36 @@ fun ResultsScreen(factory: NucDroidViewModelFactory) {
 }
 
 @Composable
-private fun FindingCard(
-    finding: FindingEntity,
-    onClick: () -> Unit
+private fun FindingGroupCard(
+    group: FindingGroup,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onFindingClick: (FindingEntity) -> Unit
 ) {
-    NeonCard(modifier = Modifier.clickable(onClick = onClick)) {
+    NeonCard(modifier = Modifier.clickable(onClick = onToggle)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            SeverityBadge(finding.severity)
+            SeverityBadge(group.severity)
             Spacer(Modifier.width(8.dp))
             Text(
-                text = finding.templateName,
+                text = group.templateName,
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.titleSmall,
                 color = TextPrimary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+            if (group.findings.size > 1) {
+                Spacer(Modifier.width(6.dp))
+                StatusBadge(
+                    text = "${group.findings.size} matcher",
+                    color = NeonTeal,
+                    showDot = false
+                )
+            }
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            text = finding.templateId,
+            text = group.templateId,
             style = MaterialTheme.typography.bodySmall,
             color = NeonGreen,
             fontFamily = FontFamily.Monospace,
@@ -281,29 +369,82 @@ private fun FindingCard(
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = finding.matchedAt,
+            text = group.matchedAt,
             style = MaterialTheme.typography.bodySmall,
             color = TextSecondary,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
-        if (finding.extracted.isNotBlank()) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = finding.extracted.replace("\n", " | "),
-                style = MaterialTheme.typography.bodySmall,
-                color = TextMuted,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        if (finding.timestamp.isNotBlank()) {
+
+        if (!expanded) {
+            if (group.matchers.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = group.matchers.joinToString(" • "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else {
+            Spacer(Modifier.height(8.dp))
+            HorizontalDivider(color = BorderGreen)
             Spacer(Modifier.height(6.dp))
+            group.findings.forEach { finding ->
+                val label = matcherLabel(finding).ifBlank { "-" }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onFindingClick(finding) }
+                        .padding(vertical = 5.dp)
+                ) {
+                    Text(
+                        text = "• $label",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextPrimary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp
+                    )
+                    val extracted = finding.extracted
+                        .lineSequence()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && !it.startsWith("matcher:", ignoreCase = true) }
+                        .joinToString(" | ")
+                    if (extracted.isNotBlank()) {
+                        Text(
+                            text = extracted.take(200),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted
+                        )
+                    }
+                    if (finding.timestamp.isNotBlank()) {
+                        Text(
+                            text = formatFindingTimestamp(finding.timestamp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = finding.timestamp,
+                text = formatFindingTimestamp(group.timestamp),
+                modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.labelSmall,
                 color = TextMuted
             )
+            if (group.findings.size > 1) {
+                Text(
+                    text = if (expanded) "Sembunyikan matcher" else "Lihat ${group.findings.size} matcher",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NeonTeal,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
     }
 }
@@ -355,7 +496,7 @@ private fun FindingDetailDialog(
                     Spacer(Modifier.width(8.dp))
                     if (finding.timestamp.isNotBlank()) {
                         Text(
-                            text = finding.timestamp,
+                            text = formatFindingTimestamp(finding.timestamp),
                             style = MaterialTheme.typography.labelSmall,
                             color = TextMuted
                         )

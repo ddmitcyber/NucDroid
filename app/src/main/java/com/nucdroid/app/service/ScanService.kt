@@ -24,6 +24,7 @@ import com.nucdroid.app.nuclei.RequestErrorDetector
 import com.nucdroid.app.nuclei.ScanPhase
 import com.nucdroid.app.nuclei.ScanStateHolder
 import com.nucdroid.app.nuclei.TemplatePreset
+import com.nucdroid.app.ui.formatDurationPrecise
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -152,8 +153,9 @@ class ScanService : Service() {
             if (preset != null) {
                 val (existing, skipped) = withContext(Dispatchers.IO) { manager.resolvePresetPaths(preset) }
                 if (skipped.isNotEmpty()) {
+                    val kind = if (preset.files.isNotEmpty()) "Template preset" else "Folder template"
                     ScanStateHolder.appendLine(
-                        "[WARN] Folder template dilewati (tidak ada): ${skipped.joinToString(", ")}",
+                        "[WARN] $kind dilewati (tidak ada): ${skipped.joinToString(", ")}",
                         "info"
                     )
                 }
@@ -260,8 +262,9 @@ class ScanService : Service() {
                 if (preset != null) {
                     val (existing, skipped) = withContext(Dispatchers.IO) { manager.resolvePresetPaths(preset) }
                     if (skipped.isNotEmpty()) {
+                        val kind = if (preset.files.isNotEmpty()) "Template preset" else "Folder template"
                         ScanStateHolder.appendLine(
-                            "[WARN] Folder template dilewati (tidak ada): ${skipped.joinToString(", ")}",
+                            "[WARN] $kind dilewati (tidak ada): ${skipped.joinToString(", ")}",
                             "info"
                         )
                     }
@@ -288,6 +291,12 @@ class ScanService : Service() {
                 "[INFO] Perkiraan jumlah file template di folder itu: $estimatedCount",
                 "info"
             )
+            if (preset != null) {
+                ScanStateHolder.appendLine(
+                    "[INFO] Jumlah template preset ${preset.label} yang akan dijalankan: $estimatedCount",
+                    "info"
+                )
+            }
 
             // Pertahankan path template sempit yang sudah ditentukan di atas.
             executionCommand = CommandValidator.ensureTemplatePaths(executionCommand, preferredPaths)
@@ -484,6 +493,16 @@ class ScanService : Service() {
                 }
             }
 
+            nucleiDurationMs.get().takeIf { it > 0L }?.let { duration ->
+                ScanStateHolder.appendLine(
+                    "[INFO] Durasi Nuclei: ${formatDurationPrecise(duration)}",
+                    "info"
+                )
+            }
+            ScanStateHolder.appendLine(
+                "[INFO] Durasi total aplikasi: ${formatDurationPrecise(elapsed())}",
+                "info"
+            )
             logWaktu("Total aplikasi")
             ScanStateHolder.finish(
                 phase = phase,
@@ -726,6 +745,16 @@ class ScanService : Service() {
             }
             val scanId = saveResult.getOrNull()
             logWaktu("Hasil tersimpan ke Room")
+            nucleiDurationMs.get().takeIf { it > 0L }?.let { duration ->
+                ScanStateHolder.appendLine(
+                    "[INFO] Durasi Nuclei: ${formatDurationPrecise(duration)}",
+                    "info"
+                )
+            }
+            ScanStateHolder.appendLine(
+                "[INFO] Durasi total aplikasi: ${formatDurationPrecise(elapsed())}",
+                "info"
+            )
 
             if (success) {
                 ScanStateHolder.appendLine(

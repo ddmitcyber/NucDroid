@@ -160,6 +160,11 @@ fun NucDroidRoot() {
                                 launchSingleTop = true
                                 restoreState = true
                             }
+                        },
+                        onOpenResults = {
+                            navController.navigate("results") {
+                                launchSingleTop = true
+                            }
                         }
                     )
                 }

@@ -37,4 +37,6 @@ class AppContainer(context: Context) {
     val nucleiRunner: NucleiRunner = NucleiRunner(nucleiManager)
     val aiClient: AiClient = AiClient(settingsStore)
     val scanDraft = MutableStateFlow<ScanDraft?>(null)
+    /** Permintaan dari History agar Results langsung terfilter ke sesi scan tertentu. */
+    val resultsScanRequest = MutableStateFlow<Long?>(null)
 }

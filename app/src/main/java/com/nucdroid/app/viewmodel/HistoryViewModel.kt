@@ -26,4 +26,9 @@ class HistoryViewModel(private val container: AppContainer) : ViewModel() {
         container.scanDraft.value = ScanDraft(command = scan.command, prompt = scan.prompt)
         onReady()
     }
+
+    fun openResults(scanId: Long, onReady: () -> Unit) {
+        container.resultsScanRequest.value = scanId
+        onReady()
+    }
 }

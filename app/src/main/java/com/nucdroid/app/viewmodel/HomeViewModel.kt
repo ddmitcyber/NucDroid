@@ -30,6 +30,7 @@ data class PendingScan(
     val explanation: String,
     val presetId: String? = null,
     val presetNote: String? = null,
+    val presetEstimate: String? = null,
     val targetWarning: String? = null,
     val targetCheckSummary: String? = null
 )
@@ -47,10 +48,12 @@ data class HomeUiState(
     val update: UpdateProgress = UpdateProgress(),
     val pending: PendingScan? = null,
     val manualTarget: String = "",
-    val manualFlags: String = TemplatePreset.QUICK_TEST.flags,
+    val manualFlags: String = TemplatePreset.QUICK.flags,
     val manualPreview: String = "",
-    val manualPreset: TemplatePreset? = TemplatePreset.QUICK_TEST,
+    val manualPreset: TemplatePreset? = TemplatePreset.QUICK,
     val presetNote: String? = null,
+    val presetEstimate: String? = null,
+    val presetWarningLevel: TemplatePreset.WarningLevel = TemplatePreset.WarningLevel.NONE,
     val checkingTarget: Boolean = false,
     val targetCheck: TargetCheckResult? = null
 )
@@ -112,7 +115,16 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun onManualFlagsChange(value: String) {
-        _ui.update { it.copy(manualFlags = value, error = null, manualPreset = null, presetNote = null) }
+        _ui.update {
+            it.copy(
+                manualFlags = value,
+                error = null,
+                manualPreset = null,
+                presetNote = null,
+                presetEstimate = null,
+                presetWarningLevel = TemplatePreset.WarningLevel.NONE
+            )
+        }
         refreshManualPreview()
     }
 
@@ -145,12 +157,24 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
             container.settingsStore.settings.value.nuclei,
             templatesPath
         )
+        val preview = preferNarrowTemplates(prepared.command, current.manualPreset)
+        val estimate = estimateForPreset(current.manualPreset)
         _ui.update {
             it.copy(
-                manualPreview = preferNarrowTemplates(prepared.command, current.manualPreset)
-                    .ifBlank { prepared.error.orEmpty() }
+                manualPreview = preview.ifBlank { prepared.error.orEmpty() },
+                presetEstimate = estimate
             )
         }
+    }
+
+    /** Perkiraan jumlah template yang akan dijalankan + petunjuk durasi preset. */
+    private fun estimateForPreset(preset: TemplatePreset?): String? {
+        if (preset == null) return null
+        val count = runCatching {
+            val paths = container.nucleiManager.resolvePresetPaths(preset).first.map { it.absolutePath }
+            container.nucleiManager.templateCountForFolders(paths)
+        }.getOrDefault(0)
+        return preset.estimateText(count)
     }
 
     fun applyExample(example: String) {
@@ -295,7 +319,8 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
             risk = "medium",
             explanation = "Perintah disusun dari target dan flag manual.",
             presetId = current.manualPreset?.id,
-            presetNote = current.presetNote
+            presetNote = current.presetNote,
+            presetEstimate = current.presetEstimate
         )
     }
 
@@ -306,7 +331,8 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
         risk: String,
         explanation: String,
         presetId: String?,
-        presetNote: String?
+        presetNote: String?,
+        presetEstimate: String? = null
     ) {
         viewModelScope.launch {
             _ui.update {
@@ -336,6 +362,7 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
                         explanation = explanation,
                         presetId = presetId,
                         presetNote = presetNote,
+                        presetEstimate = presetEstimate,
                         targetWarning = warning,
                         targetCheckSummary = result.summary
                     )
@@ -408,13 +435,14 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
         _ui.update { it.copy(info = "Membatalkan pemindaian...") }
     }
 
-    /** Preset memakai subfolder template sempit, tanpa -tags. */
+    /** Preset memakai subfolder/file template sempit, tanpa -tags. */
     private fun applyPreset(preset: TemplatePreset) {
         _ui.update {
             it.copy(
                 manualFlags = preset.flags,
                 manualPreset = preset,
                 presetNote = preset.note,
+                presetWarningLevel = preset.warningLevel,
                 error = null,
                 info = "Preset ${preset.label} diterapkan."
             )
@@ -422,11 +450,15 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
         refreshManualPreview()
     }
 
-    fun applyQuickTestPreset() = applyPreset(TemplatePreset.QUICK_TEST)
+    fun applyQuickTestPreset() = applyPreset(TemplatePreset.QUICK)
 
-    fun applyWebCommonPreset() = applyPreset(TemplatePreset.WEB_COMMON)
+    fun applyVulnerabilitiesPreset() = applyPreset(TemplatePreset.VULNERABILITIES)
+
+    fun applyMisconfigExposurePreset() = applyPreset(TemplatePreset.MISCONFIG_EXPOSURE)
 
     fun applyCvePreset() = applyPreset(TemplatePreset.CVE)
+
+    fun applyDefaultLoginPreset() = applyPreset(TemplatePreset.DEFAULT_LOGIN)
 
     fun runConnectionTest() {
         if (scanState.value.running) return
@@ -528,6 +560,6 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     companion object {
-        val QUICK_TEST_FLAGS: String = TemplatePreset.QUICK_TEST.flags
+        val QUICK_TEST_FLAGS: String = TemplatePreset.QUICK.flags
     }
 }
