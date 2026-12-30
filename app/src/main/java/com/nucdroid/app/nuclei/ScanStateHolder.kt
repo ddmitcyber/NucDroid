@@ -170,7 +170,8 @@ object ScanStateHolder {
         lastStderr: String? = null,
         testSucceeded: Boolean? = null,
         hasRequestErrors: Boolean = false,
-        requestErrorCount: Int = 0
+        requestErrorCount: Int = 0,
+        nucleiDurationMs: Long? = null
     ) {
         synchronized(lock) {
             flushLocked()
@@ -188,6 +189,7 @@ object ScanStateHolder {
                 testSucceeded = testSucceeded,
                 hasRequestErrors = hasRequestErrors,
                 requestErrorCount = requestErrorCount,
+                nucleiDurationMs = nucleiDurationMs ?: old.nucleiDurationMs,
                 finishedAt = System.currentTimeMillis()
             )
         }

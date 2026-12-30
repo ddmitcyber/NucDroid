@@ -69,5 +69,6 @@ data class ScanState(
     val proxyActive: Boolean? = null,
     val startedAt: Long = 0L,
     val finishedAt: Long? = null,
-    val exitCode: Int? = null
+    val exitCode: Int? = null,
+    val nucleiDurationMs: Long? = null
 )

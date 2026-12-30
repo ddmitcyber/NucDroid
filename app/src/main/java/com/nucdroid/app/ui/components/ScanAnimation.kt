@@ -48,7 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nucdroid.app.nuclei.ScanPhase
 import com.nucdroid.app.nuclei.ScanState
-import com.nucdroid.app.ui.formatDuration
+import com.nucdroid.app.ui.formatDurationPrecise
 import com.nucdroid.app.ui.theme.CriticalRed
 import com.nucdroid.app.ui.theme.HighOrange
 import com.nucdroid.app.ui.theme.MediumYellow
@@ -162,7 +162,7 @@ private fun resultTitle(scan: ScanState): String {
 }
 
 private fun resultSubtitle(scan: ScanState): String {
-    return when {
+    val base = when {
         scan.isTest && scan.testSucceeded == true ->
             "Nuclei, DNS, internet, dan parser normal. ${scan.findingCount} temuan tersimpan."
         scan.isTest && scan.testSucceeded == false ->
@@ -172,16 +172,19 @@ private fun resultSubtitle(scan: ScanState): String {
         scan.phase == ScanPhase.CANCELLED ->
             "Dihentikan oleh pengguna. ${scan.findingCount} temuan tersimpan."
         scan.warning != null -> scan.warning
-        else -> buildString {
-            append("${scan.findingCount} temuan")
-            append("  •  ")
-            append(formatDuration(scan.startedAt, scan.finishedAt))
-            append("  •  exit ")
-            append(scan.exitCode ?: "?")
-            append("  •  ")
-            append("${scan.jsonCount} JSON")
-        }
+        else -> "${scan.findingCount} temuan  •  exit ${scan.exitCode ?: "?"}  •  ${scan.jsonCount} JSON"
     }
+    return buildString {
+        append(base)
+        append("\nDurasi Nuclei: ${formatDurationPrecise(scan.nucleiDurationMs)}")
+        append("  •  Durasi total aplikasi: ${formatDurationPrecise(appDurationMs(scan))}")
+    }
+}
+
+private fun appDurationMs(scan: ScanState): Long? {
+    val finished = scan.finishedAt ?: return null
+    if (scan.startedAt <= 0L || finished < scan.startedAt) return null
+    return finished - scan.startedAt
 }
 
 @Composable
@@ -361,7 +364,8 @@ private fun LiveCounters(scan: ScanState) {
         }
     }
 
-    val elapsed = formatElapsed((now - scan.startedAt).coerceAtLeast(0L))
+    val endTime = if (scan.running) now else (scan.finishedAt ?: now)
+    val elapsed = formatElapsed((endTime - scan.startedAt).coerceAtLeast(0L))
 
     val pulse = remember { Animatable(1f) }
     LaunchedEffect(scan.findingCount) {

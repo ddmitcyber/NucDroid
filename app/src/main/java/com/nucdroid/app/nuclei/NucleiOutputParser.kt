@@ -7,6 +7,28 @@ import org.json.JSONObject
 object NucleiOutputParser {
 
     private val severityRegex = Regex("\\[(critical|high|medium|low|info)]", RegexOption.IGNORE_CASE)
+    private val nucleiDurationRegex = Regex(
+        "Scan completed in\\s+([0-9]+(?:\\.[0-9]+)?)\\s*(ns|us|µs|μs|ms|s)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Mengambil durasi scan internal Nuclei dari log seperti
+     * "Scan completed in 114.345307ms. 1 matches found." -> 114 ms.
+     */
+    fun parseNucleiDurationMs(line: String): Long? {
+        val match = nucleiDurationRegex.find(line) ?: return null
+        val value = match.groupValues[1].toDoubleOrNull() ?: return null
+        val unit = match.groupValues[2].lowercase()
+        val ms = when (unit) {
+            "ns" -> value / 1_000_000.0
+            "us", "µs", "μs" -> value / 1_000.0
+            "ms" -> value
+            "s" -> value * 1_000.0
+            else -> return null
+        }
+        return ms.coerceAtLeast(0.0).toLong()
+    }
 
     fun parseJsonObject(line: String): JSONObject? {
         val trimmed = line.trim()

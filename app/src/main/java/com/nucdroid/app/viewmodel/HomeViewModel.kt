@@ -108,6 +108,14 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
     private val templatesPath: String
         get() = container.nucleiManager.templatesDir.absolutePath
 
+    private fun preferNarrowTemplates(command: String): String {
+        if (command.isBlank()) return command
+        val paths = runCatching { container.nucleiManager.resolveTemplatePaths(command) }
+            .getOrNull()
+            ?: return command
+        return CommandValidator.ensureTemplatePaths(command, paths)
+    }
+
     private fun refreshManualPreview() {
         val current = _ui.value
         val prepared = CommandValidator.prepareManual(
@@ -117,7 +125,7 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
             templatesPath
         )
         _ui.update {
-            it.copy(manualPreview = prepared.command.ifBlank { prepared.error.orEmpty() })
+            it.copy(manualPreview = preferNarrowTemplates(prepared.command).ifBlank { prepared.error.orEmpty() })
         }
     }
 
@@ -178,11 +186,12 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
                             container.settingsStore.settings.value.nuclei,
                             templatesPath
                         )
+                        val finalCommand = preferNarrowTemplates(prepared.command.ifBlank { aiResult.command })
                         _ui.update {
                             it.copy(
                                 isGenerating = false,
                                 streamingRaw = "",
-                                command = prepared.command.ifBlank { aiResult.command },
+                                command = finalCommand,
                                 explanation = aiResult.explanation,
                                 risk = aiResult.risk,
                                 error = if (prepared.valid) null else prepared.error,
@@ -216,13 +225,14 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
             _ui.update { it.copy(error = prepared.error ?: "Perintah tidak valid.") }
             return
         }
+        val finalCommand = preferNarrowTemplates(prepared.command)
         _ui.update {
             it.copy(
-                command = prepared.command,
+                command = finalCommand,
                 error = null,
                 info = null,
                 pending = PendingScan(
-                    command = prepared.command,
+                    command = finalCommand,
                     prompt = current.prompt.ifBlank { "Scan keamanan" },
                     target = prepared.target,
                     risk = current.risk.ifBlank { "medium" },
@@ -245,12 +255,13 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
             _ui.update { it.copy(error = prepared.error ?: "Perintah manual tidak valid.") }
             return
         }
+        val finalCommand = preferNarrowTemplates(prepared.command)
         _ui.update {
             it.copy(
                 error = null,
                 info = null,
                 pending = PendingScan(
-                    command = prepared.command,
+                    command = finalCommand,
                     prompt = "Mode manual",
                     target = prepared.target,
                     risk = "medium",

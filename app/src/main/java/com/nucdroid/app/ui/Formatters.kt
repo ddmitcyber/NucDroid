@@ -17,6 +17,18 @@ fun formatDuration(start: Long, end: Long?): String {
     return if (minutes > 0) "${minutes}m ${seconds}s" else "${seconds}s"
 }
 
+/** Durasi presisi: 0,1s untuk < 60 detik, atau Xm Ys untuk durasi panjang. */
+fun formatDurationPrecise(ms: Long?): String {
+    if (ms == null || ms < 0L) return "-"
+    if (ms < 60_000L) {
+        return String.format(Locale("id", "ID"), "%.1f", ms / 1000.0).replace('.', ',') + "s"
+    }
+    val totalSeconds = ms / 1000L
+    val minutes = totalSeconds / 60L
+    val seconds = totalSeconds % 60L
+    return "${minutes}m ${seconds}s"
+}
+
 fun formatBytes(bytes: Long): String {
     return when {
         bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))

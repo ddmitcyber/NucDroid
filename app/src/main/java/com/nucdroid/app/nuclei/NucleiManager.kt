@@ -28,6 +28,10 @@ class NucleiManager(private val context: Context) {
     private var resolvedBinary: File? = null
     private val templateUpdateLock = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    // Cache ringan (plain SharedPreferences) untuk jumlah template dan path tech-detect.
+    // Sengaja tidak memakai EncryptedSharedPreferences karena dibaca di jalur kritis scan.
+    private val cachePrefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
@@ -136,7 +140,71 @@ class NucleiManager(private val context: Context) {
         )
     }
 
-    fun countTemplates(): Int = countYamlFiles(templatesDir)
+    /**
+     * Jumlah template dari cache. Hanya menghitung rekursif sekali (saat cache
+     * belum ada) lalu menyimpannya ke SharedPreferences. Saat scan berikutnya
+     * nilai cache langsung dipakai tanpa menyentuh 14.955 file lagi.
+     */
+    @Synchronized
+    fun cachedTemplateCount(): Int {
+        val cached = cachePrefs.getInt(KEY_TEMPLATE_COUNT, -1)
+        if (cached >= 0) {
+            // Jika cache 0 tetapi folder ternyata berisi sesuatu (mis. diubah manual),
+            // hitung ulang sekali. listFiles() hanya membaca satu direktori, bukan rekursif.
+            if (cached > 0 || !hasAnyEntry(templatesDir)) return cached
+        }
+        return refreshTemplateCount()
+    }
+
+    /** Menghitung ulang jumlah template secara rekursif lalu menyimpan hasilnya ke cache. */
+    @Synchronized
+    fun refreshTemplateCount(): Int {
+        val count = countYamlFiles(templatesDir)
+        cachePrefs.edit().putInt(KEY_TEMPLATE_COUNT, count).apply()
+        return count
+    }
+
+    fun countTemplates(): Int = cachedTemplateCount()
+
+    private fun hasAnyEntry(dir: File): Boolean {
+        if (!dir.isDirectory) return false
+        return runCatching { !dir.listFiles().isNullOrEmpty() }.getOrDefault(false)
+    }
+
+    /**
+     * Mencari tech-detect.yaml: cek path standar langsung, pencarian rekursif
+     * hanya jika file di path standar tidak ada. Hasilnya disimpan di cache.
+     */
+    @Synchronized
+    fun findTechDetectTemplate(): File? {
+        val cachedPath = cachePrefs.getString(KEY_TECH_DETECT_PATH, null)
+        if (!cachedPath.isNullOrBlank()) {
+            val cached = File(cachedPath)
+            if (cached.isFile) return cached
+            cachePrefs.edit().remove(KEY_TECH_DETECT_PATH).apply()
+        }
+        val direct = File(templatesDir, NucleiTestCommand.TEMPLATE_RELATIVE_PATH)
+        if (direct.isFile) {
+            cachePrefs.edit().putString(KEY_TECH_DETECT_PATH, direct.absolutePath).apply()
+            return direct
+        }
+        val found = runCatching {
+            templatesDir.walkTopDown().firstOrNull { file ->
+                file.isFile && (file.name == "tech-detect.yaml" || file.name == "tech-detect.yml")
+            }
+        }.getOrNull()
+        if (found != null) {
+            cachePrefs.edit().putString(KEY_TECH_DETECT_PATH, found.absolutePath).apply()
+        }
+        return found
+    }
+
+    /**
+     * Menentukan path template yang dipakai untuk sebuah perintah. Untuk preset
+     * dengan -tags (mis. tech,misconfig,exposure) dipilih subfolder yang sempit
+     * supaya Nuclei tidak memuat seluruh 14.955 template.
+     */
+    fun resolveTemplatePaths(command: String): List<String> = resolveTemplatePaths(templatesDir, command)
 
     private fun countYamlFiles(dir: File): Int {
         if (!dir.isDirectory) return 0
@@ -253,7 +321,10 @@ class NucleiManager(private val context: Context) {
                     }
                 }
                 val exit = process.waitFor()
+                cachePrefs.edit().remove(KEY_TECH_DETECT_PATH).apply()
+                val updatedCount = refreshTemplateCount()
                 onLine("[INFO] Update templates selesai dengan kode $exit.")
+                onLine("[INFO] Template (cache): $updatedCount")
                 exit
             } catch (e: Exception) {
                 onLine("[ERROR] Gagal update templates: ${e.message ?: e.javaClass.simpleName}")
@@ -274,11 +345,11 @@ class NucleiManager(private val context: Context) {
     fun ensureTemplatesReady(onLine: (String) -> Unit, useLocalDns: Boolean = false): Int {
         NucleiPaths.ensure(appContext)
         NucleiPaths.migrateLegacy(appContext)
-        var count = countTemplates()
+        var count = cachedTemplateCount()
         if (count > 0) return count
         onLine("[INFO] Template belum tersedia. Mengunduh template Nuclei...")
         val exit = updateTemplates(onLine, useLocalDns)
-        count = countTemplates()
+        count = refreshTemplateCount()
         if (count == 0) {
             onLine("[ERROR] Folder template masih kosong setelah update (exit $exit).")
         }
@@ -291,7 +362,8 @@ class NucleiManager(private val context: Context) {
         return runCatching {
             NucleiPaths.migrateLegacy(appContext)
             if (templatesDir.exists()) templatesDir.deleteRecursively()
-            countTemplates() == 0
+            cachePrefs.edit().remove(KEY_TECH_DETECT_PATH).apply()
+            refreshTemplateCount() == 0
         }.getOrDefault(false)
     }
 
@@ -533,8 +605,78 @@ class NucleiManager(private val context: Context) {
     }
 
     companion object {
+        private const val PREFS_NAME = "nucdroid_cache"
+        private const val KEY_TEMPLATE_COUNT = "template_count"
+        private const val KEY_TECH_DETECT_PATH = "tech_detect_path"
         private const val GITHUB_LATEST_RELEASE = "https://api.github.com/repos/projectdiscovery/nuclei/releases/latest"
         private val VERSION_REGEX = Regex("(?i)v?(\\d+\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.-]+)?)")
+
+        /**
+         * Menentukan path template yang dipakai untuk sebuah perintah. Untuk preset
+         * dengan -tags (mis. tech,misconfig,exposure) dipilih subfolder yang sempit
+         * supaya Nuclei tidak memuat seluruh 14.955 template.
+         */
+        fun resolveTemplatePaths(root: File, command: String): List<String> {
+            val rootPath = root.absolutePath
+            if (!root.isDirectory) return listOf(rootPath)
+            val tokens = runCatching { com.nucdroid.app.ai.CommandValidator.tokenize(command) }
+                .getOrDefault(emptyList())
+            fun valueOf(flag: String): String? {
+                val index = tokens.indexOfFirst { it.lowercase() == flag }
+                if (index < 0 || index + 1 >= tokens.size) return null
+                val value = tokens[index + 1]
+                return if (value.startsWith("-")) null else value
+            }
+            val tags = valueOf("-tags") ?: valueOf("-tag")
+            val type = valueOf("-type")?.lowercase()
+
+            if (!type.isNullOrBlank()) {
+                val typeDirs = type.split(',')
+                    .mapNotNull { raw ->
+                        when (raw.trim()) {
+                            "http" -> "http"
+                            "dns" -> "dns"
+                            "ssl", "tls" -> "ssl"
+                            "network", "tcp" -> "network"
+                            else -> null
+                        }
+                    }
+                    .map { File(root, it) }
+                    .filter { it.isDirectory }
+                if (typeDirs.isNotEmpty()) {
+                    return typeDirs.map { it.absolutePath }
+                }
+            }
+
+            if (!tags.isNullOrBlank()) {
+                val tagList = tags.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+                val protocolTags = setOf("dns", "ssl", "tls", "network", "tcp", "ftp", "smtp", "ssh")
+                if (tagList.any { it in protocolTags }) {
+                    return listOf(rootPath)
+                }
+                val mapped = tagList.mapNotNull { tag ->
+                    when (tag) {
+                        "tech", "technology", "technologies" -> "http/technologies"
+                        "misconfig", "misconfiguration", "misconfigurations" -> "http/misconfiguration"
+                        "exposure", "exposures" -> "http/exposures"
+                        "takeover", "takeovers" -> "http/takeovers"
+                        "default-login", "default-logins" -> "http/default-logins"
+                        "cve", "cves" -> "http/cves"
+                        "xss", "sqli", "lfi", "rfi", "rce", "ssrf", "xxe", "ssti",
+                        "redirect", "crlf", "csrf", "idor", "upload" -> "http/vulnerabilities"
+                        else -> null
+                    }
+                }.distinct().map { File(root, it) }.filter { it.isDirectory }
+                if (mapped.isNotEmpty()) {
+                    return mapped.map { it.absolutePath }
+                }
+                val httpDir = File(root, "http")
+                if (httpDir.isDirectory) return listOf(httpDir.absolutePath)
+            }
+
+            return listOf(rootPath)
+        }
+
         val CATEGORY_PATHS = listOf(
             "http/cves",
             "http/vulnerabilities",

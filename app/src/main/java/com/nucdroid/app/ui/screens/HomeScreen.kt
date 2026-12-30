@@ -74,7 +74,7 @@ import com.nucdroid.app.ui.components.SectionLabel
 import com.nucdroid.app.ui.components.StatusBadge
 import com.nucdroid.app.ui.components.TerminalView
 import com.nucdroid.app.ui.components.neonTextFieldColors
-import com.nucdroid.app.ui.formatDuration
+import com.nucdroid.app.ui.formatDurationPrecise
 import com.nucdroid.app.ui.theme.BorderGreen
 import com.nucdroid.app.ui.theme.CriticalRed
 import com.nucdroid.app.ui.theme.HighOrange
@@ -892,7 +892,20 @@ private fun ScanSummaryCard(
                     color = color
                 )
                 Text(
-                    text = "${scan.findingCount} temuan  •  ${formatDuration(scan.startedAt, scan.finishedAt)}  •  exit ${scan.exitCode ?: "?"}  •  ${scan.jsonCount} JSON",
+                    text = "${scan.findingCount} temuan  •  exit ${scan.exitCode ?: "?"}  •  ${scan.jsonCount} JSON",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                val appDuration = scan.finishedAt?.let { finished ->
+                    if (scan.startedAt > 0L && finished >= scan.startedAt) finished - scan.startedAt else null
+                }
+                Text(
+                    text = "Durasi Nuclei: ${formatDurationPrecise(scan.nucleiDurationMs)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                Text(
+                    text = "Durasi total aplikasi: ${formatDurationPrecise(appDuration)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )

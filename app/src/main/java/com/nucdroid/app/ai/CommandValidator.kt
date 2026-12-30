@@ -222,11 +222,57 @@ object CommandValidator {
     fun ensureTemplatePathArgs(tokens: List<String>, templatesPath: String): List<String> {
         if (templatesPath.isBlank()) return tokens
         if (tokens.isEmpty() || tokens.first() != "nuclei") return tokens
-        return tokenize(rebuildWithTemplate(tokens, templatesPath))
+        // Jika command sudah membawa -t yang valid di bawah folder template aplikasi
+        // (mis. subfolder sempit hasil preset), pertahankan agar tidak dilebarkan ke root.
+        val existing = extractTemplatePaths(tokens)
+        val root = templatesPath.trimEnd('/')
+        if (existing.isNotEmpty() && existing.all { it == root || it.startsWith("$root/") }) {
+            return tokens
+        }
+        return tokenize(rebuildWithTemplate(tokens, listOf(templatesPath)))
     }
 
-    private fun rebuildWithTemplate(tokens: List<String>, templatesPath: String): String {
-        val output = mutableListOf("nuclei", "-t", quoteArg(templatesPath))
+    /** Memastikan command memakai -t untuk satu atau beberapa path template absolut. */
+    fun ensureTemplatePaths(command: String, templatePaths: List<String>): String {
+        val paths = templatePaths.filter { it.isNotBlank() }
+        if (paths.isEmpty()) return command
+        val tokens = runCatching { tokenize(command) }.getOrNull() ?: return command
+        if (tokens.isEmpty() || tokens.first() != "nuclei") return command
+        return rebuildWithTemplate(tokens, paths)
+    }
+
+    private fun extractTemplatePaths(tokens: List<String>): List<String> {
+        val paths = mutableListOf<String>()
+        var index = 1
+        while (index < tokens.size) {
+            val lower = tokens[index].lowercase()
+            when {
+                lower in TEMPLATE_FLAGS -> {
+                    if (index + 1 < tokens.size && !tokens[index + 1].startsWith("-")) {
+                        paths.add(tokens[index + 1])
+                        index += 2
+                    } else {
+                        index += 1
+                    }
+                }
+                lower.startsWith("-t=") ||
+                    lower.startsWith("-template=") ||
+                    lower.startsWith("-templates=") -> {
+                    paths.add(tokens[index].substringAfter('='))
+                    index += 1
+                }
+                else -> index += 1
+            }
+        }
+        return paths
+    }
+
+    private fun rebuildWithTemplate(tokens: List<String>, templatePaths: List<String>): String {
+        val output = mutableListOf("nuclei")
+        templatePaths.forEach { path ->
+            output.add("-t")
+            output.add(quoteArg(path))
+        }
         var index = 1
         while (index < tokens.size) {
             val token = tokens[index]
@@ -249,6 +295,9 @@ object CommandValidator {
         }
         return output.joinToString(" ")
     }
+
+    private fun rebuildWithTemplate(tokens: List<String>, templatesPath: String): String =
+        rebuildWithTemplate(tokens, listOf(templatesPath))
 
     fun extractTarget(command: String): String {
         val tokens = runCatching { tokenize(command) }.getOrElse { return "-" }

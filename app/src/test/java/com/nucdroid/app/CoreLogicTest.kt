@@ -206,6 +206,63 @@ class CoreLogicTest {
     }
 
     @Test
+    fun parserExtractsNucleiScanDuration() {
+        assertEquals(
+            114L,
+            NucleiOutputParser.parseNucleiDurationMs("[INF] Scan completed in 114.345307ms. 1 matches found.")
+        )
+        assertEquals(
+            1500L,
+            NucleiOutputParser.parseNucleiDurationMs("[INF] Scan completed in 1.5s. 0 matches found.")
+        )
+        assertEquals(
+            0L,
+            NucleiOutputParser.parseNucleiDurationMs("[INF] Scan completed in 500µs. 0 matches found.")
+        )
+        assertEquals(null, NucleiOutputParser.parseNucleiDurationMs("[INF] Templates loaded for current scan: 1"))
+    }
+
+    @Test
+    fun validatorSupportsNarrowTemplatePathsAndKeepsThemInRunner() {
+        val httpTech = "$templatesPath/http/technologies"
+        val httpMisconfig = "$templatesPath/http/misconfiguration"
+        val command = CommandValidator.ensureTemplatePaths(
+            "nuclei -u http://example.com -tags tech,misconfig -t $templatesPath",
+            listOf(httpTech, httpMisconfig)
+        )
+        val tokens = CommandValidator.tokenize(command)
+        assertEquals(listOf("nuclei", "-t", httpTech, "-t", httpMisconfig), tokens.take(5))
+        val args = CommandValidator.ensureTemplatePathArgs(tokens, templatesPath)
+        assertEquals(tokens, args)
+    }
+
+    @Test
+    fun templateResolverNarrowsQuickPresetToTagDirectories() {
+        val root = java.nio.file.Files.createTempDirectory("nucdroid-templates").toFile()
+        try {
+            listOf("http/technologies", "http/misconfiguration", "http/exposures", "http/cves").forEach { rel ->
+                java.io.File(root, rel).mkdirs()
+            }
+            val quick = "nuclei -u http://testphp.vulnweb.com -tags tech,misconfig,exposure -severity info,low,medium,high,critical -rl 50 -c 25 -timeout 10 -jsonl -v -nc -duc"
+            val paths = com.nucdroid.app.nuclei.NucleiManager.resolveTemplatePaths(root, quick)
+            assertEquals(
+                listOf(
+                    java.io.File(root, "http/technologies").absolutePath,
+                    java.io.File(root, "http/misconfiguration").absolutePath,
+                    java.io.File(root, "http/exposures").absolutePath
+                ),
+                paths
+            )
+            val dns = com.nucdroid.app.nuclei.NucleiManager.resolveTemplatePaths(root, "nuclei -u example.com -tags dns")
+            assertEquals(listOf(root.absolutePath), dns)
+            val httpType = com.nucdroid.app.nuclei.NucleiManager.resolveTemplatePaths(root, "nuclei -u example.com -type http")
+            assertEquals(listOf(java.io.File(root, "http").absolutePath), httpType)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun knowledgeContainsAllRequiredFlagsAndTemplateCategories() {
         val prompt = NucleiKnowledge.DEFAULT_SYSTEM_PROMPT
         val flags = listOf(

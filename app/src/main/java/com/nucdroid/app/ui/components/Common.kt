@@ -557,12 +557,15 @@ private fun TypewriterLine(
     var visibleChars by remember(line.id) { mutableIntStateOf(0) }
     LaunchedEffect(line.id) {
         val total = line.text.length
-        if (total > 400) {
+        val trimmed = line.text.trimStart()
+        // Baris JSON dan log panjang langsung tampil tanpa typewriter.
+        if (total > 160 || trimmed.startsWith("{")) {
             visibleChars = total
             return@LaunchedEffect
         }
         visibleChars = 0
-        val durationMs = (total * 6).coerceIn(100, 420)
+        // Dibatasi maksimal 300ms per baris agar animasi tidak menahan pembaruan status.
+        val durationMs = (total * 4).coerceIn(60, 300)
         val stepDelay = (durationMs / total.coerceAtLeast(1)).coerceAtLeast(1).toLong()
         for (index in 1..total) {
             visibleChars = index
