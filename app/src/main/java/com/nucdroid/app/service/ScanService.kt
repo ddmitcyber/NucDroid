@@ -23,6 +23,7 @@ import com.nucdroid.app.nuclei.NucleiTestCommand
 import com.nucdroid.app.nuclei.RequestErrorDetector
 import com.nucdroid.app.nuclei.ScanPhase
 import com.nucdroid.app.nuclei.ScanStateHolder
+import com.nucdroid.app.nuclei.TemplatePreset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +36,7 @@ import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class ScanService : Service() {
 
@@ -70,11 +72,12 @@ class ScanService : Service() {
                     val command = intent.getStringExtra(EXTRA_COMMAND).orEmpty()
                     val prompt = intent.getStringExtra(EXTRA_PROMPT).orEmpty()
                     val mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_SCAN
+                    val presetId = intent.getStringExtra(EXTRA_PRESET)
                     startForegroundNotification(
                         if (mode == MODE_TEST) "Menjalankan Tes Koneksi..." else "Memulai pemindaian..."
                     )
                     scanJob = serviceScope.launch {
-                        if (mode == MODE_TEST) executeTest() else executeScan(command, prompt)
+                        if (mode == MODE_TEST) executeTest() else executeScan(command, prompt, presetId)
                     }
                 }
             }
@@ -92,13 +95,25 @@ class ScanService : Service() {
         super.onDestroy()
     }
 
-    private suspend fun executeScan(command: String, prompt: String) {
+    private suspend fun executeScan(command: String, prompt: String, presetId: String? = null) {
         val startedAt = System.currentTimeMillis()
         fun elapsed(): Long = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
         fun logWaktu(stage: String) {
             val line = "[WAKTU] $stage: ${elapsed()}ms"
             ScanStateHolder.appendLine(line, "info")
             android.util.Log.i("NucDroidTiming", line)
+        }
+        fun failEarly(message: String, exitCode: Int? = null) {
+            ScanStateHolder.appendLine("[ERROR] $message", "error", isError = true)
+            logWaktu("Total aplikasi")
+            ScanStateHolder.finish(
+                phase = ScanPhase.FAILED,
+                scanId = null,
+                findingCount = 0,
+                exitCode = exitCode,
+                error = message
+            )
+            finishNotification("Gagal: ${message.take(80)}")
         }
         var dnsProxy: LocalDnsProxy? = null
         try {
@@ -113,21 +128,49 @@ class ScanService : Service() {
             val settings = app.container.settingsStore.settings.value
             val useLocalDns = settings.nuclei.useLocalDns
             val templatesPath = manager.templatesDir.absolutePath
+            val preset = TemplatePreset.fromId(presetId)
             ScanStateHolder.appendLine("[INFO] HOME: ${NucleiPaths.homeDir(this).absolutePath}", "info")
             ScanStateHolder.appendLine("[INFO] Template dir: $templatesPath", "info")
+            if (preset != null) {
+                ScanStateHolder.appendLine("[INFO] Preset: ${preset.label}", "info")
+            }
 
             withContext(Dispatchers.IO) { NucleiPaths.migrateLegacy(this@ScanService) }
 
-            // Tentukan path template final lebih awal (preset memakai subfolder sempit).
-            var preferredPaths = manager.resolveTemplatePaths(CommandValidator.normalize(command))
-            var executionCommand = CommandValidator.ensureTemplatePaths(
-                CommandValidator.ensureTemplatePath(CommandValidator.normalize(command), templatesPath),
-                preferredPaths
-            )
-            ScanStateHolder.appendLine("[INFO] Path template: ${preferredPaths.joinToString(", ")}", "info")
+            val normalized = CommandValidator.normalize(command)
+            var preferredPaths: List<String>
+            var executionCommand: String
+            if (preset != null) {
+                val (existing, skipped) = withContext(Dispatchers.IO) { manager.resolvePresetPaths(preset) }
+                if (skipped.isNotEmpty()) {
+                    ScanStateHolder.appendLine(
+                        "[WARN] Folder template dilewati (tidak ada): ${skipped.joinToString(", ")}",
+                        "info"
+                    )
+                }
+                preferredPaths = existing.map { it.absolutePath }
+                if (preferredPaths.isEmpty()) {
+                    val message = "Tidak ada folder template untuk preset ${preset.label}. " +
+                        "Folder yang dicari: ${preset.folders.joinToString(", ")}. " +
+                        "Tekan Update Templates di tab Templates lalu coba lagi."
+                    failEarly(message)
+                    return
+                }
+                executionCommand = CommandValidator.ensureTemplatePaths(
+                    CommandValidator.ensureTemplatePath(normalized, templatesPath),
+                    preferredPaths
+                )
+            } else {
+                preferredPaths = manager.resolveTemplatePaths(normalized)
+                executionCommand = CommandValidator.ensureTemplatePaths(
+                    CommandValidator.ensureTemplatePath(normalized, templatesPath),
+                    preferredPaths
+                )
+            }
+            ScanStateHolder.appendLine("[INFO] Folder template: ${preferredPaths.joinToString(", ")}", "info")
             logWaktu("Path template ditemukan")
 
-            // Jumlah template dari cache: tidak ada walk rekursif 14.955 file setiap scan.
+            // Jumlah template dari cache DataStore: tidak ada walk rekursif 14.955 file setiap scan.
             var templateCount = withContext(Dispatchers.IO) { manager.cachedTemplateCount() }
             ScanStateHolder.appendLine("[INFO] Template (cache): $templateCount", "info")
             logWaktu("Jumlah template dihitung")
@@ -143,33 +186,48 @@ class ScanService : Service() {
                         }
                     }, useLocalDns)
                 }
-                templateCount = withContext(Dispatchers.IO) { manager.refreshTemplateCount() }
+                templateCount = withContext(Dispatchers.IO) { manager.cachedTemplateCount() }
                 ScanStateHolder.appendLine("[INFO] Template (cache): $templateCount", "info")
                 if (templateCount == 0) {
-                    val message = "Template Nuclei belum tersedia. Unduhan template gagal (exit $updateExit). " +
-                        "Periksa koneksi internet lalu tekan Download / Update Template di tab Templates."
-                    ScanStateHolder.appendLine("[ERROR] $message", "error", isError = true)
-                    logWaktu("Total aplikasi")
-                    ScanStateHolder.finish(
-                        phase = ScanPhase.FAILED,
-                        scanId = null,
-                        findingCount = 0,
-                        exitCode = updateExit,
-                        error = message
+                    failEarly(
+                        "Template Nuclei belum tersedia. Unduhan template gagal (exit $updateExit). " +
+                            "Periksa koneksi internet lalu tekan Download / Update Template di tab Templates.",
+                        updateExit
                     )
-                    finishNotification("Gagal: template belum tersedia")
                     return
                 }
                 ScanStateHolder.appendLine("[INFO] Template siap. Melanjutkan pemindaian...", "info")
                 updateNotification("Menjalankan pemindaian Nuclei...", ongoing = true)
-                // Folder template baru tersedia: hitung ulang path sempit tanpa walk rekursif.
-                preferredPaths = manager.resolveTemplatePaths(CommandValidator.normalize(command))
+                if (preset != null) {
+                    val (existing, skipped) = withContext(Dispatchers.IO) { manager.resolvePresetPaths(preset) }
+                    if (skipped.isNotEmpty()) {
+                        ScanStateHolder.appendLine(
+                            "[WARN] Folder template dilewati (tidak ada): ${skipped.joinToString(", ")}",
+                            "info"
+                        )
+                    }
+                    preferredPaths = existing.map { it.absolutePath }
+                    if (preferredPaths.isEmpty()) {
+                        failEarly("Tidak ada folder template untuk preset ${preset.label} setelah update.")
+                        return
+                    }
+                } else {
+                    preferredPaths = manager.resolveTemplatePaths(normalized)
+                }
                 executionCommand = CommandValidator.ensureTemplatePaths(
-                    CommandValidator.ensureTemplatePath(CommandValidator.normalize(command), templatesPath),
+                    CommandValidator.ensureTemplatePath(normalized, templatesPath),
                     preferredPaths
                 )
-                ScanStateHolder.appendLine("[INFO] Path template: ${preferredPaths.joinToString(", ")}", "info")
+                ScanStateHolder.appendLine("[INFO] Folder template: ${preferredPaths.joinToString(", ")}", "info")
             }
+
+            val estimatedCount = withContext(Dispatchers.IO) {
+                manager.templateCountForFolders(preferredPaths)
+            }
+            ScanStateHolder.appendLine(
+                "[INFO] Perkiraan jumlah file template di folder itu: $estimatedCount",
+                "info"
+            )
 
             val hasProxyFlag = runCatching {
                 CommandValidator.tokenize(executionCommand).any {
@@ -213,11 +271,21 @@ class ScanService : Service() {
             ScanStateHolder.appendLine("[INFO] Target final: ${CommandValidator.extractTarget(executionCommand)}", "info")
             ScanStateHolder.appendLine("[INFO] Perintah: $executionCommand", "info")
 
+            val verboseOutput = runCatching {
+                CommandValidator.tokenize(executionCommand).any { it == "-v" || it == "-verbose" }
+            }.getOrDefault(false)
+
             val findings = Collections.synchronizedList(mutableListOf<ParsedFinding>())
             val jsonCount = AtomicInteger(0)
             val requestErrors = AtomicInteger(0)
             val nucleiDurationMs = AtomicLong(0L)
             val firstJsonLogged = AtomicBoolean(false)
+            val firstLogLogged = AtomicBoolean(false)
+            val templatesLoadedLogged = AtomicBoolean(false)
+            val firstErrorLogged = AtomicBoolean(false)
+            val firstRequestError = AtomicReference<String?>(null)
+            val sawIoTimeout = AtomicBoolean(false)
+            val sawPortClosed = AtomicBoolean(false)
             var lastNotifiedCount = 0
 
             val outcome = withContext(Dispatchers.IO) {
@@ -225,6 +293,16 @@ class ScanService : Service() {
                     command = executionCommand,
                     onProcessStarted = { logWaktu("Proses Nuclei dimulai") },
                     onProcessExit = { logWaktu("Proses Nuclei exit") },
+                    onFirstLog = {
+                        if (firstLogLogged.compareAndSet(false, true)) {
+                            logWaktu("Log pertama dari Nuclei")
+                        }
+                    },
+                    onTemplatesLoaded = {
+                        if (templatesLoadedLogged.compareAndSet(false, true)) {
+                            logWaktu("Template selesai dimuat / executing")
+                        }
+                    },
                     onLine = { line, isStderr ->
                         handleLine(
                             line = line,
@@ -233,7 +311,12 @@ class ScanService : Service() {
                             jsonCount = jsonCount,
                             requestErrors = requestErrors,
                             rawJsonOutput = false,
+                            verboseOutput = verboseOutput,
                             nucleiDurationMs = nucleiDurationMs,
+                            firstRequestError = firstRequestError,
+                            firstErrorLogged = firstErrorLogged,
+                            sawIoTimeout = sawIoTimeout,
+                            sawPortClosed = sawPortClosed,
                             onFirstJson = {
                                 if (firstJsonLogged.compareAndSet(false, true)) {
                                     logWaktu("Baris JSON pertama diterima")
@@ -255,6 +338,7 @@ class ScanService : Service() {
             val requestErrorCount = requestErrors.get()
             ScanStateHolder.appendLine("[INFO] Exit code: ${outcome.exitCode}", "info")
             ScanStateHolder.appendLine("[INFO] JSON diterima: $acceptedJson", "info")
+            ScanStateHolder.appendLine("[INFO] Total error request: $requestErrorCount", "info")
             if (outcome.lastStderr != null && outcome.exitCode != 0) {
                 ScanStateHolder.appendLine("[STDERR] ${outcome.lastStderr}", "error", isError = true)
             }
@@ -266,8 +350,15 @@ class ScanService : Service() {
                 failedByExit -> ScanPhase.FAILED
                 else -> ScanPhase.COMPLETED
             }
+            val firstError = firstRequestError.get().orEmpty()
+            val portTimeout = RequestErrorDetector.isPortTimeout(firstError) ||
+                (sawIoTimeout.get() && sawPortClosed.get())
             val warning = if (!stopped && !failedByExit && findings.isEmpty() && requestErrorCount > 0) {
-                WARNING_REQUEST_ERRORS
+                if (portTimeout) {
+                    RequestErrorDetector.PORT_TIMEOUT_MESSAGE
+                } else {
+                    "0 temuan, ada $requestErrorCount error request. Cek terminal / coba Tes Koneksi."
+                }
             } else {
                 null
             }
@@ -342,7 +433,7 @@ class ScanService : Service() {
             val notificationText = when {
                 stopped -> "Dibatalkan: ${findings.size} temuan"
                 failedByExit -> "Gagal: ${(error ?: "exit ${outcome.exitCode}").take(80)}"
-                warning != null -> "Selesai: 0 temuan, ada error request"
+                warning != null -> "Selesai: 0 temuan, $requestErrorCount error request"
                 else -> "Selesai: ${findings.size} temuan ditemukan"
             }
             finishNotification(notificationText)
@@ -425,6 +516,8 @@ class ScanService : Service() {
             }
 
             val templateCount = withContext(Dispatchers.IO) { manager.cachedTemplateCount() }
+            ScanStateHolder.appendLine("[INFO] Folder template: ${template.absolutePath}", "info")
+            ScanStateHolder.appendLine("[INFO] Perkiraan jumlah file template di folder itu: 1", "info")
             ScanStateHolder.appendLine("[INFO] Template (cache): $templateCount", "info")
             logWaktu("Jumlah template dihitung")
 
@@ -438,12 +531,28 @@ class ScanService : Service() {
             val requestErrors = AtomicInteger(0)
             val nucleiDurationMs = AtomicLong(0L)
             val firstJsonLogged = AtomicBoolean(false)
+            val firstLogLogged = AtomicBoolean(false)
+            val templatesLoadedLogged = AtomicBoolean(false)
+            val firstErrorLogged = AtomicBoolean(false)
+            val firstRequestError = AtomicReference<String?>(null)
+            val sawIoTimeout = AtomicBoolean(false)
+            val sawPortClosed = AtomicBoolean(false)
 
             val outcome = withContext(Dispatchers.IO) {
                 app.container.nucleiRunner.runTest(
                     template = template,
                     onProcessStarted = { logWaktu("Proses Nuclei dimulai") },
                     onProcessExit = { logWaktu("Proses Nuclei exit") },
+                    onFirstLog = {
+                        if (firstLogLogged.compareAndSet(false, true)) {
+                            logWaktu("Log pertama dari Nuclei")
+                        }
+                    },
+                    onTemplatesLoaded = {
+                        if (templatesLoadedLogged.compareAndSet(false, true)) {
+                            logWaktu("Template selesai dimuat / executing")
+                        }
+                    },
                     onLine = { line, isStderr ->
                         handleLine(
                             line = line,
@@ -452,7 +561,12 @@ class ScanService : Service() {
                             jsonCount = jsonCount,
                             requestErrors = requestErrors,
                             rawJsonOutput = true,
+                            verboseOutput = true,
                             nucleiDurationMs = nucleiDurationMs,
+                            firstRequestError = firstRequestError,
+                            firstErrorLogged = firstErrorLogged,
+                            sawIoTimeout = sawIoTimeout,
+                            sawPortClosed = sawPortClosed,
                             onFirstJson = {
                                 if (firstJsonLogged.compareAndSet(false, true)) {
                                     logWaktu("Baris JSON pertama diterima")
@@ -465,8 +579,10 @@ class ScanService : Service() {
             }
 
             val acceptedJson = jsonCount.get()
+            val requestErrorCount = requestErrors.get()
             ScanStateHolder.appendLine("[INFO] Exit code: ${outcome.exitCode}", "info")
             ScanStateHolder.appendLine("[INFO] JSON diterima: $acceptedJson", "info")
+            ScanStateHolder.appendLine("[INFO] Total error request: $requestErrorCount", "info")
 
             val success = !outcome.stopped && outcome.exitCode == 0 && acceptedJson >= 1
             val stderrDetail = outcome.lastStderr?.takeIf { it.isNotBlank() }
@@ -565,7 +681,12 @@ class ScanService : Service() {
         jsonCount: AtomicInteger,
         requestErrors: AtomicInteger,
         rawJsonOutput: Boolean,
+        verboseOutput: Boolean,
         nucleiDurationMs: AtomicLong,
+        firstRequestError: AtomicReference<String?>,
+        firstErrorLogged: AtomicBoolean,
+        sawIoTimeout: AtomicBoolean,
+        sawPortClosed: AtomicBoolean,
         onFirstJson: () -> Unit,
         onFinding: (ParsedFinding) -> Unit
     ) {
@@ -576,14 +697,31 @@ class ScanService : Service() {
             NucleiOutputParser.parseNucleiDurationMs(trimmed)?.let { nucleiDurationMs.set(it) }
         }
 
+        val isRequestError = RequestErrorDetector.contains(trimmed)
+        if (isRequestError) {
+            requestErrors.incrementAndGet()
+            firstRequestError.compareAndSet(null, trimmed)
+            val lower = trimmed.lowercase()
+            if (lower.contains("i/o timeout")) sawIoTimeout.set(true)
+            if (lower.contains("port closed or filtered")) sawPortClosed.set(true)
+        }
+
         if (isStderr) {
             val isErr = trimmed.startsWith("[FTL]") ||
                 trimmed.startsWith("[ERR]") ||
                 trimmed.contains("[FTL]") ||
                 trimmed.contains("[ERR]")
-            ScanStateHolder.appendLine("[STDERR] $line", if (isErr) "error" else null, isError = isErr)
-            if (RequestErrorDetector.contains(trimmed)) {
-                requestErrors.incrementAndGet()
+            if (isRequestError) {
+                // Ringkasan error pertama saja; ratusan error identik dihitung lalu diringkas.
+                if (verboseOutput || firstErrorLogged.compareAndSet(false, true)) {
+                    ScanStateHolder.appendLine("[STDERR] $line", "error", isError = true)
+                }
+                return
+            }
+            if (verboseOutput || isErr || isImportantLog(trimmed) ||
+                trimmed.contains("no templates provided", ignoreCase = true)
+            ) {
+                ScanStateHolder.appendLine("[STDERR] $line", if (isErr) "error" else null, isError = isErr)
             }
             return
         }
@@ -611,11 +749,27 @@ class ScanService : Service() {
             }
         }
 
+        if (isRequestError) {
+            if (verboseOutput || firstErrorLogged.compareAndSet(false, true)) {
+                ScanStateHolder.appendLine(line, "error", isError = true)
+            }
+            return
+        }
+
+        if (!verboseOutput && !isImportantLog(trimmed)) {
+            return
+        }
+
         val severity = NucleiOutputParser.severityOf(line)
         ScanStateHolder.appendLine(line, severity, isError = severity == "error")
-        if (RequestErrorDetector.contains(line)) {
-            requestErrors.incrementAndGet()
-        }
+    }
+
+    private fun isImportantLog(line: String): Boolean {
+        val lower = line.lowercase()
+        return lower.contains("templates loaded") ||
+            lower.contains("executing") ||
+            lower.contains("scan completed") ||
+            lower.contains("no templates provided")
     }
 
     private fun createNotificationChannel() {
@@ -706,17 +860,19 @@ class ScanService : Service() {
         const val EXTRA_COMMAND = "extra_command"
         const val EXTRA_PROMPT = "extra_prompt"
         const val EXTRA_MODE = "extra_mode"
+        const val EXTRA_PRESET = "extra_preset"
         const val MODE_SCAN = "scan"
         const val MODE_TEST = "test"
         const val WARNING_REQUEST_ERRORS =
             "0 temuan, tapi ada error request. Cek terminal / coba Tes Koneksi."
 
-        fun start(context: Context, command: String, prompt: String) {
+        fun start(context: Context, command: String, prompt: String, presetId: String? = null) {
             val intent = Intent(context, ScanService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_COMMAND, command)
                 putExtra(EXTRA_PROMPT, prompt)
                 putExtra(EXTRA_MODE, MODE_SCAN)
+                if (!presetId.isNullOrBlank()) putExtra(EXTRA_PRESET, presetId)
             }
             startService(context, intent)
         }

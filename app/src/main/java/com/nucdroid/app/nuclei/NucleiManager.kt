@@ -2,8 +2,13 @@ package com.nucdroid.app.nuclei
 
 import android.content.Context
 import android.os.Build
+import com.nucdroid.app.data.TemplateCache
+import com.nucdroid.app.data.TemplateCacheStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -28,9 +33,9 @@ class NucleiManager(private val context: Context) {
     private var resolvedBinary: File? = null
     private val templateUpdateLock = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    // Cache ringan (plain SharedPreferences) untuk jumlah template dan path tech-detect.
-    // Sengaja tidak memakai EncryptedSharedPreferences karena dibaca di jalur kritis scan.
-    private val cachePrefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    // Cache jumlah file template per subfolder di DataStore (bukan walk rekursif tiap scan).
+    val templateCacheStore: TemplateCacheStore = TemplateCacheStore(appContext)
+    private val cacheRefreshMutex = Mutex()
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -140,31 +145,92 @@ class NucleiManager(private val context: Context) {
         )
     }
 
-    /**
-     * Jumlah template dari cache. Hanya menghitung rekursif sekali (saat cache
-     * belum ada) lalu menyimpannya ke SharedPreferences. Saat scan berikutnya
-     * nilai cache langsung dipakai tanpa menyentuh 14.955 file lagi.
-     */
-    @Synchronized
-    fun cachedTemplateCount(): Int {
-        val cached = cachePrefs.getInt(KEY_TEMPLATE_COUNT, -1)
-        if (cached >= 0) {
-            // Jika cache 0 tetapi folder ternyata berisi sesuatu (mis. diubah manual),
-            // hitung ulang sekali. listFiles() hanya membaca satu direktori, bukan rekursif.
-            if (cached > 0 || !hasAnyEntry(templatesDir)) return cached
+    /** Memuat cache dari DataStore; menghitung ulang hanya bila cache belum ada/kosong. */
+    suspend fun ensureTemplateCache(force: Boolean = false): TemplateCache {
+        val existing = templateCacheStore.cachedOrNull() ?: templateCacheStore.load()
+        if (!force) {
+            if (existing.totalCount > 0 && hasAnyEntry(templatesDir)) return existing
+            if (existing.totalCount == 0 && !hasAnyEntry(templatesDir)) return existing
         }
-        return refreshTemplateCount()
+        return refreshTemplateCache()
     }
 
-    /** Menghitung ulang jumlah template secara rekursif lalu menyimpan hasilnya ke cache. */
-    @Synchronized
-    fun refreshTemplateCount(): Int {
-        val count = countYamlFiles(templatesDir)
-        cachePrefs.edit().putInt(KEY_TEMPLATE_COUNT, count).apply()
-        return count
+    /** Dipanggil saat aplikasi dibuka supaya cache siap sebelum scan pertama. */
+    suspend fun warmTemplateCache() {
+        NucleiPaths.ensure(appContext)
+        NucleiPaths.migrateLegacy(appContext)
+        ensureTemplateCache(false)
     }
+
+    /**
+     * Satu-satunya tempat walk rekursif template. Dihitung sekali saat aplikasi
+     * dibuka atau setelah template di-update, lalu disimpan per subfolder ke DataStore.
+     */
+    suspend fun refreshTemplateCache(clearTechDetectPath: Boolean = false): TemplateCache =
+        cacheRefreshMutex.withLock {
+            withContext(Dispatchers.IO) {
+            val knownFolders = (TemplatePreset.entries.flatMap { it.folders } + CATEGORY_PATHS).distinct()
+            val counts = linkedMapOf<String, Int>()
+            knownFolders.forEach { counts[it] = 0 }
+            var total = 0
+            if (templatesDir.isDirectory) {
+                runCatching {
+                    templatesDir.walkTopDown().forEach { file ->
+                        if (file.isFile && (file.extension.equals("yaml", true) || file.extension.equals("yml", true))) {
+                            total++
+                            val rel = file.relativeTo(templatesDir).path.replace('\\', '/')
+                            knownFolders.forEach { folder ->
+                                if (rel.startsWith("$folder/")) {
+                                    counts[folder] = (counts[folder] ?: 0) + 1
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            val previousTech = if (clearTechDetectPath) null else templateCacheStore.cachedOrNull()?.techDetectPath
+            val cache = TemplateCache(
+                totalCount = total,
+                folderCounts = counts,
+                techDetectPath = previousTech?.takeIf { File(it).isFile },
+                updatedAt = System.currentTimeMillis()
+            )
+            templateCacheStore.save(cache)
+            cache
+            }
+        }
+
+    /**
+     * Jumlah template dari cache DataStore. Tidak ada walk rekursif saat scan
+     * dimulai; refresh hanya terjadi jika cache benar-benar kosong.
+     */
+    fun cachedTemplateCount(): Int {
+        val cache = templateCacheStore.cachedOrLoad()
+        if (cache.totalCount > 0) return cache.totalCount
+        if (!hasAnyEntry(templatesDir)) return 0
+        return runBlocking(Dispatchers.IO) { refreshTemplateCache().totalCount }
+    }
+
+    fun refreshTemplateCount(): Int =
+        runBlocking(Dispatchers.IO) { refreshTemplateCache().totalCount }
 
     fun countTemplates(): Int = cachedTemplateCount()
+
+    /** Perkiraan jumlah file template untuk daftar folder absolut, diambil dari cache. */
+    fun templateCountForFolders(paths: List<String>): Int {
+        if (paths.isEmpty()) return 0
+        val cache = templateCacheStore.cachedOrLoad()
+        val root = templatesDir.absolutePath.trimEnd('/')
+        return paths.distinct().sumOf { path ->
+            val normalized = path.trimEnd('/')
+            val rel = when {
+                normalized == root -> ""
+                normalized.startsWith("$root/") -> normalized.removePrefix("$root/")
+                else -> normalized.trimStart('/')
+            }
+            if (rel.isBlank()) cache.totalCount else (cache.folderCounts[rel] ?: 0)
+        }
+    }
 
     private fun hasAnyEntry(dir: File): Boolean {
         if (!dir.isDirectory) return false
@@ -173,19 +239,18 @@ class NucleiManager(private val context: Context) {
 
     /**
      * Mencari tech-detect.yaml: cek path standar langsung, pencarian rekursif
-     * hanya jika file di path standar tidak ada. Hasilnya disimpan di cache.
+     * hanya jika file di path standar tidak ada. Hasilnya disimpan di cache DataStore.
      */
-    @Synchronized
     fun findTechDetectTemplate(): File? {
-        val cachedPath = cachePrefs.getString(KEY_TECH_DETECT_PATH, null)
+        val cachedPath = templateCacheStore.cachedOrLoad().techDetectPath
         if (!cachedPath.isNullOrBlank()) {
             val cached = File(cachedPath)
             if (cached.isFile) return cached
-            cachePrefs.edit().remove(KEY_TECH_DETECT_PATH).apply()
+            runBlocking(Dispatchers.IO) { templateCacheStore.updateTechDetectPath(null) }
         }
         val direct = File(templatesDir, NucleiTestCommand.TEMPLATE_RELATIVE_PATH)
         if (direct.isFile) {
-            cachePrefs.edit().putString(KEY_TECH_DETECT_PATH, direct.absolutePath).apply()
+            saveTechDetectPath(direct)
             return direct
         }
         val found = runCatching {
@@ -193,10 +258,26 @@ class NucleiManager(private val context: Context) {
                 file.isFile && (file.name == "tech-detect.yaml" || file.name == "tech-detect.yml")
             }
         }.getOrNull()
-        if (found != null) {
-            cachePrefs.edit().putString(KEY_TECH_DETECT_PATH, found.absolutePath).apply()
-        }
+        if (found != null) saveTechDetectPath(found)
         return found
+    }
+
+    private fun saveTechDetectPath(file: File) {
+        runBlocking(Dispatchers.IO) { templateCacheStore.updateTechDetectPath(file.absolutePath) }
+    }
+
+    /**
+     * Folder preset yang ada dan yang dilewati. Subfolder yang tidak ada pada
+     * versi template pengguna dilewati tanpa membuat aplikasi crash.
+     */
+    fun resolvePresetPaths(preset: TemplatePreset): Pair<List<File>, List<String>> {
+        val existing = mutableListOf<File>()
+        val skipped = mutableListOf<String>()
+        preset.folders.forEach { rel ->
+            val dir = File(templatesDir, rel)
+            if (dir.isDirectory && hasAnyEntry(dir)) existing.add(dir) else skipped.add(rel)
+        }
+        return existing to skipped
     }
 
     /**
@@ -321,10 +402,11 @@ class NucleiManager(private val context: Context) {
                     }
                 }
                 val exit = process.waitFor()
-                cachePrefs.edit().remove(KEY_TECH_DETECT_PATH).apply()
-                val updatedCount = refreshTemplateCount()
+                val updated = runBlocking(Dispatchers.IO) {
+                    refreshTemplateCache(clearTechDetectPath = true)
+                }
                 onLine("[INFO] Update templates selesai dengan kode $exit.")
-                onLine("[INFO] Template (cache): $updatedCount")
+                onLine("[INFO] Template (cache): ${updated.totalCount}")
                 exit
             } catch (e: Exception) {
                 onLine("[ERROR] Gagal update templates: ${e.message ?: e.javaClass.simpleName}")
@@ -349,7 +431,7 @@ class NucleiManager(private val context: Context) {
         if (count > 0) return count
         onLine("[INFO] Template belum tersedia. Mengunduh template Nuclei...")
         val exit = updateTemplates(onLine, useLocalDns)
-        count = refreshTemplateCount()
+        count = runBlocking(Dispatchers.IO) { refreshTemplateCache(clearTechDetectPath = true).totalCount }
         if (count == 0) {
             onLine("[ERROR] Folder template masih kosong setelah update (exit $exit).")
         }
@@ -362,8 +444,8 @@ class NucleiManager(private val context: Context) {
         return runCatching {
             NucleiPaths.migrateLegacy(appContext)
             if (templatesDir.exists()) templatesDir.deleteRecursively()
-            cachePrefs.edit().remove(KEY_TECH_DETECT_PATH).apply()
-            refreshTemplateCount() == 0
+            runBlocking(Dispatchers.IO) { refreshTemplateCache(clearTechDetectPath = true) }
+            cachedTemplateCount() == 0
         }.getOrDefault(false)
     }
 
@@ -605,9 +687,6 @@ class NucleiManager(private val context: Context) {
     }
 
     companion object {
-        private const val PREFS_NAME = "nucdroid_cache"
-        private const val KEY_TEMPLATE_COUNT = "template_count"
-        private const val KEY_TECH_DETECT_PATH = "tech_detect_path"
         private const val GITHUB_LATEST_RELEASE = "https://api.github.com/repos/projectdiscovery/nuclei/releases/latest"
         private val VERSION_REGEX = Regex("(?i)v?(\\d+\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.-]+)?)")
 
@@ -617,7 +696,7 @@ class NucleiManager(private val context: Context) {
          * supaya Nuclei tidak memuat seluruh 14.955 template.
          */
         fun resolveTemplatePaths(root: File, command: String): List<String> {
-            val rootPath = root.absolutePath
+            val rootPath = root.absolutePath.trimEnd('/')
             if (!root.isDirectory) return listOf(rootPath)
             val tokens = runCatching { com.nucdroid.app.ai.CommandValidator.tokenize(command) }
                 .getOrDefault(emptyList())
@@ -627,6 +706,35 @@ class NucleiManager(private val context: Context) {
                 val value = tokens[index + 1]
                 return if (value.startsWith("-")) null else value
             }
+
+            // Path -t sempit yang sudah dipilih (mis. preset) dipertahankan.
+            val explicitPaths = mutableListOf<String>()
+            var index = 1
+            while (index < tokens.size) {
+                val lower = tokens[index].lowercase()
+                if (lower in setOf("-t", "-template", "-templates")) {
+                    if (index + 1 < tokens.size && !tokens[index + 1].startsWith("-")) {
+                        explicitPaths.add(tokens[index + 1])
+                        index += 2
+                    } else {
+                        index += 1
+                    }
+                } else if (lower.startsWith("-t=") || lower.startsWith("-template=") || lower.startsWith("-templates=")) {
+                    explicitPaths.add(tokens[index].substringAfter('='))
+                    index += 1
+                } else {
+                    index += 1
+                }
+            }
+            val narrowExplicit = explicitPaths
+                .map { it.trimEnd('/') }
+                .filter { it.startsWith("$rootPath/") }
+                .map { File(it) }
+                .filter { it.isDirectory }
+            if (narrowExplicit.isNotEmpty()) {
+                return narrowExplicit.map { it.absolutePath }.distinct()
+            }
+
             val tags = valueOf("-tags") ?: valueOf("-tag")
             val type = valueOf("-type")?.lowercase()
 

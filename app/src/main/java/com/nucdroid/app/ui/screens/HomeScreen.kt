@@ -145,6 +145,10 @@ fun HomeScreen(
         ModeTabs(mode = mode, onModeChange = { mode = it })
 
         Spacer(Modifier.height(12.dp))
+        TargetCheckCard(ui = ui)
+        if (ui.checkingTarget || ui.targetCheck != null) {
+            Spacer(Modifier.height(12.dp))
+        }
         if (mode == "ai") {
             AiSection(ui = ui, scan = scan, viewModel = viewModel)
         } else {
@@ -201,6 +205,87 @@ fun HomeScreen(
             onConfirm = viewModel::confirmRun,
             onDismiss = viewModel::cancelPendingRun
         )
+    }
+}
+
+@Composable
+private fun TargetCheckCard(ui: HomeUiState) {
+    val result = ui.targetCheck
+    if (!ui.checkingTarget && result == null) return
+    val color = when {
+        ui.checkingTarget -> NeonTeal
+        result?.reachable == true -> NeonGreen
+        else -> CriticalRed
+    }
+    NeonCard(borderColor = color.copy(alpha = 0.5f)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = when {
+                        ui.checkingTarget -> "MEMERIKSA TARGET..."
+                        result?.reachable == true -> "TARGET TERJANGKAU"
+                        else -> "TARGET TIDAK TERJANGKAU"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = color,
+                    fontWeight = FontWeight.Bold
+                )
+                if (result != null) {
+                    Spacer(Modifier.height(4.dp))
+                    if (result.reachable) {
+                        Text(
+                            text = "Status code: HTTP ${result.statusCode ?: "-"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "Waktu respons: ${result.elapsedMs} ms",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    } else {
+                        Text(
+                            text = "Error: ${result.errorType ?: "ERROR"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CriticalRed
+                        )
+                        Text(
+                            text = result.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            lineHeight = 17.sp
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Menghubungi target dengan timeout 10 detik...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+            }
+            if (ui.checkingTarget) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    color = NeonTeal,
+                    strokeWidth = 2.dp
+                )
+            } else if (result?.reachable == true) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = NeonGreen,
+                    modifier = Modifier.size(20.dp)
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = CriticalRed,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
     }
 }
 
@@ -607,10 +692,21 @@ private fun AiSection(
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
+        NeonOutlineButton(
+            text = if (ui.checkingTarget) "MEMERIKSA TARGET..." else "CEK TARGET",
+            onClick = viewModel::checkCommandTarget,
+            modifier = Modifier.fillMaxWidth(),
+            enabled = ui.command.isNotBlank() && !ui.checkingTarget && !scan.running,
+            loading = ui.checkingTarget,
+            icon = Icons.Default.NetworkCheck,
+            tint = NeonTeal
+        )
+
+        Spacer(Modifier.height(10.dp))
         CommandActionRow(
             scan = scan,
-            canRun = ui.command.isNotBlank() && ui.status.ready,
+            canRun = ui.command.isNotBlank() && ui.status.ready && !ui.checkingTarget,
             onRun = viewModel::requestRun,
             onStop = viewModel::stopScan
         )
@@ -644,6 +740,17 @@ private fun ManualSection(
         colors = neonTextFieldColors()
     )
 
+    Spacer(Modifier.height(8.dp))
+    NeonOutlineButton(
+        text = if (ui.checkingTarget) "MEMERIKSA TARGET..." else "CEK TARGET",
+        onClick = viewModel::checkManualTarget,
+        modifier = Modifier.fillMaxWidth(),
+        enabled = ui.manualTarget.isNotBlank() && !ui.checkingTarget && !scan.running,
+        loading = ui.checkingTarget,
+        icon = Icons.Default.NetworkCheck,
+        tint = NeonTeal
+    )
+
     Spacer(Modifier.height(10.dp))
     SectionLabel("Preset Cepat")
     FlowRow(
@@ -652,6 +759,8 @@ private fun ManualSection(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         PromptChip(text = "Cepat (Tes)", onClick = viewModel::applyQuickTestPreset)
+        PromptChip(text = "Web Umum", onClick = viewModel::applyWebCommonPreset)
+        PromptChip(text = "CVE", onClick = viewModel::applyCvePreset)
         PromptChip(
             text = "XSS + SQLi",
             onClick = {
@@ -677,6 +786,15 @@ private fun ManualSection(
             }
         )
     }
+    if (ui.presetNote != null) {
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = ui.presetNote,
+            style = MaterialTheme.typography.bodySmall,
+            color = HighOrange,
+            lineHeight = 17.sp
+        )
+    }
 
     Spacer(Modifier.height(10.dp))
     SectionLabel("Flag Nuclei")
@@ -697,7 +815,7 @@ private fun ManualSection(
     )
     Spacer(Modifier.height(6.dp))
     Text(
-        text = "Tulis flag tanpa kata nuclei. Target otomatis ditambahkan sebagai -u (default http:// bila tanpa skema). Flag -jsonl -v -nc -duc dan default dari Settings ditambahkan otomatis.",
+        text = "Tulis flag tanpa kata nuclei. Target otomatis ditambahkan sebagai -u (default http:// bila tanpa skema). Flag -jsonl -nc -duc -ni dan default dari Settings ditambahkan otomatis. Preset memakai subfolder template sempit, tanpa -tags.",
         style = MaterialTheme.typography.bodySmall,
         color = TextMuted,
         lineHeight = 17.sp
@@ -717,7 +835,7 @@ private fun ManualSection(
         Spacer(Modifier.height(12.dp))
         CommandActionRow(
             scan = scan,
-            canRun = ui.manualPreview.startsWith("nuclei ") && ui.status.ready,
+            canRun = ui.manualPreview.startsWith("nuclei ") && ui.status.ready && !ui.checkingTarget,
             onRun = viewModel::requestManualRun,
             onStop = viewModel::stopScan
         )
@@ -750,12 +868,12 @@ private fun ConfirmScanDialog(
                 Icon(
                     imageVector = Icons.Default.Warning,
                     contentDescription = null,
-                    tint = NeonGreen,
+                    tint = if (pending.targetWarning != null) HighOrange else NeonGreen,
                     modifier = Modifier.size(22.dp)
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Konfirmasi Scan",
+                    text = if (pending.targetWarning != null) "Peringatan Target" else "Konfirmasi Scan",
                     style = MaterialTheme.typography.titleLarge,
                     color = TextPrimary
                 )
@@ -801,6 +919,46 @@ private fun ConfirmScanDialog(
                         color = TextSecondary
                     )
                 }
+                if (pending.targetCheckSummary != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Cek target: ${pending.targetCheckSummary}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (pending.targetWarning != null) HighOrange else NeonTeal
+                    )
+                }
+                if (pending.targetWarning != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = HighOrange.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, HighOrange.copy(alpha = 0.5f))
+                    ) {
+                        Text(
+                            text = "${pending.targetWarning}\n\nLanjutkan scan meskipun target tidak terjangkau?",
+                            modifier = Modifier.padding(10.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = HighOrange,
+                            lineHeight = 18.sp
+                        )
+                    }
+                }
+                if (pending.presetNote != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = HighOrange.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, HighOrange.copy(alpha = 0.4f))
+                    ) {
+                        Text(
+                            text = pending.presetNote,
+                            modifier = Modifier.padding(10.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = HighOrange,
+                            lineHeight = 18.sp
+                        )
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
                 Text(
                     text = "Pastikan Anda memiliki izin untuk memindai target tersebut. Scan dapat dihentikan kapan saja dengan tombol STOP.",
@@ -830,7 +988,7 @@ private fun ConfirmScanDialog(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 Text(
-                    text = "JALANKAN SCAN",
+                    text = if (pending.targetWarning != null) "LANJUT SCAN" else "JALANKAN SCAN",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -859,9 +1017,11 @@ private fun ScanSummaryCard(
         scan.phase == ScanPhase.CANCELLED -> HighOrange
         else -> CriticalRed
     }
+    val portTimeout = warning?.contains("Target tidak menjawab di port ini") == true
     val title = when {
         isTest && scan.testSucceeded == true -> "TES BERHASIL"
         isTest && scan.testSucceeded == false -> "TES GAGAL"
+        scan.phase == ScanPhase.COMPLETED && portTimeout -> "Target Tidak Menjawab"
         scan.phase == ScanPhase.COMPLETED && warning != null -> "0 Temuan, Ada Error Request"
         scan.phase == ScanPhase.COMPLETED -> "Pemindaian Selesai"
         scan.phase == ScanPhase.CANCELLED -> "Pemindaian Dibatalkan"

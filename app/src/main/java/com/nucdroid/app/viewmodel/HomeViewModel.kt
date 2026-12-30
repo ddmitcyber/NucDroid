@@ -6,6 +6,9 @@ import com.nucdroid.app.AppContainer
 import com.nucdroid.app.ai.CommandValidator
 import com.nucdroid.app.nuclei.NucleiStatus
 import com.nucdroid.app.nuclei.ScanStateHolder
+import com.nucdroid.app.nuclei.TargetCheckResult
+import com.nucdroid.app.nuclei.TargetChecker
+import com.nucdroid.app.nuclei.TemplatePreset
 import com.nucdroid.app.nuclei.UpdateProgress
 import com.nucdroid.app.service.ScanService
 import kotlinx.coroutines.Dispatchers
@@ -24,7 +27,11 @@ data class PendingScan(
     val prompt: String,
     val target: String,
     val risk: String,
-    val explanation: String
+    val explanation: String,
+    val presetId: String? = null,
+    val presetNote: String? = null,
+    val targetWarning: String? = null,
+    val targetCheckSummary: String? = null
 )
 
 data class HomeUiState(
@@ -40,8 +47,12 @@ data class HomeUiState(
     val update: UpdateProgress = UpdateProgress(),
     val pending: PendingScan? = null,
     val manualTarget: String = "",
-    val manualFlags: String = "-tags tech,misconfig,exposure -severity info,low,medium,high,critical -rl 50 -c 25 -timeout 10",
-    val manualPreview: String = ""
+    val manualFlags: String = TemplatePreset.QUICK_TEST.flags,
+    val manualPreview: String = "",
+    val manualPreset: TemplatePreset? = TemplatePreset.QUICK_TEST,
+    val presetNote: String? = null,
+    val checkingTarget: Boolean = false,
+    val targetCheck: TargetCheckResult? = null
 )
 
 class HomeViewModel(private val container: AppContainer) : ViewModel() {
@@ -101,18 +112,28 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun onManualFlagsChange(value: String) {
-        _ui.update { it.copy(manualFlags = value, error = null) }
+        _ui.update { it.copy(manualFlags = value, error = null, manualPreset = null, presetNote = null) }
         refreshManualPreview()
     }
 
     private val templatesPath: String
         get() = container.nucleiManager.templatesDir.absolutePath
 
-    private fun preferNarrowTemplates(command: String): String {
+    private fun preferNarrowTemplates(
+        command: String,
+        preset: TemplatePreset? = null
+    ): String {
         if (command.isBlank()) return command
-        val paths = runCatching { container.nucleiManager.resolveTemplatePaths(command) }
-            .getOrNull()
-            ?: return command
+        val paths = if (preset != null) {
+            runCatching {
+                container.nucleiManager.resolvePresetPaths(preset).first.map { it.absolutePath }
+            }.getOrDefault(emptyList())
+        } else {
+            runCatching { container.nucleiManager.resolveTemplatePaths(command) }
+                .getOrNull()
+                ?: return command
+        }
+        if (paths.isEmpty()) return command
         return CommandValidator.ensureTemplatePaths(command, paths)
     }
 
@@ -125,7 +146,10 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
             templatesPath
         )
         _ui.update {
-            it.copy(manualPreview = preferNarrowTemplates(prepared.command).ifBlank { prepared.error.orEmpty() })
+            it.copy(
+                manualPreview = preferNarrowTemplates(prepared.command, current.manualPreset)
+                    .ifBlank { prepared.error.orEmpty() }
+            )
         }
     }
 
@@ -215,7 +239,7 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
 
     fun requestRun() {
         val current = _ui.value
-        if (scanState.value.running) return
+        if (scanState.value.running || current.checkingTarget) return
         val prepared = CommandValidator.prepare(
             current.command,
             container.settingsStore.settings.value.nuclei,
@@ -230,21 +254,23 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
             it.copy(
                 command = finalCommand,
                 error = null,
-                info = null,
-                pending = PendingScan(
-                    command = finalCommand,
-                    prompt = current.prompt.ifBlank { "Scan keamanan" },
-                    target = prepared.target,
-                    risk = current.risk.ifBlank { "medium" },
-                    explanation = current.explanation
-                )
+                info = null
             )
         }
+        startPreflight(
+            command = finalCommand,
+            prompt = current.prompt.ifBlank { "Scan keamanan" },
+            target = prepared.target,
+            risk = current.risk.ifBlank { "medium" },
+            explanation = current.explanation,
+            presetId = null,
+            presetNote = null
+        )
     }
 
     fun requestManualRun() {
         val current = _ui.value
-        if (scanState.value.running) return
+        if (scanState.value.running || current.checkingTarget) return
         val prepared = CommandValidator.prepareManual(
             current.manualTarget,
             current.manualFlags,
@@ -255,19 +281,95 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
             _ui.update { it.copy(error = prepared.error ?: "Perintah manual tidak valid.") }
             return
         }
-        val finalCommand = preferNarrowTemplates(prepared.command)
+        val finalCommand = preferNarrowTemplates(prepared.command, current.manualPreset)
         _ui.update {
             it.copy(
                 error = null,
-                info = null,
-                pending = PendingScan(
-                    command = finalCommand,
-                    prompt = "Mode manual",
-                    target = prepared.target,
-                    risk = "medium",
-                    explanation = "Perintah disusun dari target dan flag manual."
-                )
+                info = null
             )
+        }
+        startPreflight(
+            command = finalCommand,
+            prompt = "Mode manual",
+            target = prepared.target,
+            risk = "medium",
+            explanation = "Perintah disusun dari target dan flag manual.",
+            presetId = current.manualPreset?.id,
+            presetNote = current.presetNote
+        )
+    }
+
+    private fun startPreflight(
+        command: String,
+        prompt: String,
+        target: String,
+        risk: String,
+        explanation: String,
+        presetId: String?,
+        presetNote: String?
+    ) {
+        viewModelScope.launch {
+            _ui.update {
+                it.copy(
+                    checkingTarget = true,
+                    error = null,
+                    targetCheck = null,
+                    info = "Cek target $target sebelum scan..."
+                )
+            }
+            val result = withContext(Dispatchers.IO) { TargetChecker.check(target) }
+            val warning = if (!result.reachable) {
+                "Target tidak terjangkau dari jaringan ini. ${result.summary}"
+            } else {
+                null
+            }
+            _ui.update {
+                it.copy(
+                    checkingTarget = false,
+                    targetCheck = result,
+                    info = null,
+                    pending = PendingScan(
+                        command = command,
+                        prompt = prompt,
+                        target = target,
+                        risk = risk,
+                        explanation = explanation,
+                        presetId = presetId,
+                        presetNote = presetNote,
+                        targetWarning = warning,
+                        targetCheckSummary = result.summary
+                    )
+                )
+            }
+        }
+    }
+
+    fun checkManualTarget() {
+        val current = _ui.value
+        val target = current.manualTarget.ifBlank { CommandValidator.extractTarget(current.command) }
+        runTargetCheck(target)
+    }
+
+    fun checkCommandTarget() {
+        runTargetCheck(CommandValidator.extractTarget(_ui.value.command))
+    }
+
+    private fun runTargetCheck(target: String) {
+        if (_ui.value.checkingTarget) return
+        if (target.isBlank() || target == "-") {
+            _ui.update { it.copy(error = "Masukkan target terlebih dahulu, misalnya https://example.com.") }
+            return
+        }
+        viewModelScope.launch {
+            _ui.update { it.copy(checkingTarget = true, error = null, targetCheck = null, info = null) }
+            val result = withContext(Dispatchers.IO) { TargetChecker.check(target) }
+            _ui.update {
+                it.copy(
+                    checkingTarget = false,
+                    targetCheck = result,
+                    info = result.summary
+                )
+            }
         }
     }
 
@@ -282,7 +384,12 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
             }
             return
         }
-        ScanService.start(container.appContext, pending.command, pending.prompt)
+        ScanService.start(
+            container.appContext,
+            pending.command,
+            pending.prompt,
+            pending.presetId
+        )
         _ui.update {
             it.copy(
                 pending = null,
@@ -301,17 +408,25 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
         _ui.update { it.copy(info = "Membatalkan pemindaian...") }
     }
 
-    /** Preset "Cepat (Tes)": tags tech/misconfig/exposure dengan semua severity. */
-    fun applyQuickTestPreset() {
+    /** Preset memakai subfolder template sempit, tanpa -tags. */
+    private fun applyPreset(preset: TemplatePreset) {
         _ui.update {
             it.copy(
-                manualFlags = QUICK_TEST_FLAGS,
+                manualFlags = preset.flags,
+                manualPreset = preset,
+                presetNote = preset.note,
                 error = null,
-                info = "Preset Cepat (Tes) diterapkan."
+                info = "Preset ${preset.label} diterapkan."
             )
         }
         refreshManualPreview()
     }
+
+    fun applyQuickTestPreset() = applyPreset(TemplatePreset.QUICK_TEST)
+
+    fun applyWebCommonPreset() = applyPreset(TemplatePreset.WEB_COMMON)
+
+    fun applyCvePreset() = applyPreset(TemplatePreset.CVE)
 
     fun runConnectionTest() {
         if (scanState.value.running) return
@@ -413,7 +528,6 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     companion object {
-        const val QUICK_TEST_FLAGS =
-            "-tags tech,misconfig,exposure -severity info,low,medium,high,critical -rl 50 -c 25 -timeout 10"
+        val QUICK_TEST_FLAGS: String = TemplatePreset.QUICK_TEST.flags
     }
 }

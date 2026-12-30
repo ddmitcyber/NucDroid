@@ -4,7 +4,8 @@ import com.nucdroid.app.data.NucleiSettings
 
 object CommandValidator {
 
-    private val REQUIRED_FLAGS = listOf("-jsonl", "-v", "-nc", "-duc")
+    // -v sengaja tidak ditambahkan otomatis: hanya untuk Tes Koneksi / mode debug.
+    private val REQUIRED_FLAGS = listOf("-jsonl", "-nc", "-duc", "-ni")
     private val STRIP_FLAGS = setOf("-silent")
     private val TEMPLATE_FLAGS = setOf("-t", "-template", "-templates")
     private val FORBIDDEN_FLAGS = setOf("-update-templates", "-ut", "-version", "-h", "-help", "-o", "-output")
@@ -94,7 +95,7 @@ object CommandValidator {
         )
     }
 
-    /** Membuang -silent, memastikan -jsonl -v -nc -duc, dan menormalkan target tanpa skema. */
+    /** Membuang -silent, memastikan -jsonl -nc -duc -ni, dan menormalkan target tanpa skema. */
     fun normalize(command: String): String {
         val tokens = runCatching { tokenize(command) }.getOrNull() ?: return command
         if (tokens.isEmpty() || tokens.first() != "nuclei") return command

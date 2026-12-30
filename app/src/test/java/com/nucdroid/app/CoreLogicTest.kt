@@ -49,10 +49,11 @@ class CoreLogicTest {
         )
         assertTrue(result.error ?: "", result.valid)
         assertTrue(result.command.contains("-jsonl"))
-        assertTrue(result.command.contains("-v"))
+        assertFalse(result.command.contains(" -v "))
         assertFalse(result.command.contains("-silent"))
         assertTrue(result.command.contains("-nc"))
         assertTrue(result.command.contains("-duc"))
+        assertTrue(result.command.contains("-ni"))
         assertTrue(result.command.contains("-severity info,low,medium,high,critical"))
         assertTrue(result.command.contains("-rl 50"))
         assertTrue(result.command.contains("-c 25"))
@@ -70,7 +71,8 @@ class CoreLogicTest {
         )
         assertTrue(result.error ?: "", result.valid)
         assertFalse(result.command.contains("-silent"))
-        assertTrue(result.command.contains("-v"))
+        assertFalse(result.command.contains(" -v "))
+        assertTrue(result.command.contains("-ni"))
         assertTrue(result.command.contains("-u http://example.com"))
         assertEquals("http://example.com", result.target)
     }
@@ -82,7 +84,7 @@ class CoreLogicTest {
         assertEquals(
             listOf(
                 "nuclei", "-u", "https://example.com", "-t", template.absolutePath,
-                "-jsonl", "-nc", "-duc", "-timeout", "10", "-retries", "1"
+                "-jsonl", "-v", "-nc", "-duc", "-ni", "-timeout", "10", "-retries", "1"
             ),
             tokens
         )
@@ -263,12 +265,111 @@ class CoreLogicTest {
     }
 
     @Test
+    fun quickPresetUsesNarrowFoldersWithoutTagsAndRetriesZero() {
+        val preset = com.nucdroid.app.nuclei.TemplatePreset.QUICK_TEST
+        assertEquals(
+            listOf("http/technologies", "http/misconfiguration", "http/exposures"),
+            preset.folders
+        )
+        assertFalse(preset.flags.contains("-tags"))
+        assertTrue(preset.flags.contains("-retries 0"))
+        assertTrue(preset.flags.contains("-timeout 10"))
+        assertTrue(preset.flags.contains("info,low,medium,high,critical"))
+        assertTrue(com.nucdroid.app.nuclei.TemplatePreset.CVE.note?.contains("lama") == true)
+    }
+
+    @Test
+    fun quickPresetCommandHasNoTagsAndKeepsNarrowTemplatePaths() {
+        val preset = com.nucdroid.app.nuclei.TemplatePreset.QUICK_TEST
+        val prepared = CommandValidator.prepareManual(
+            "testphp.vulnweb.com",
+            preset.flags,
+            settings,
+            templatesPath
+        )
+        assertTrue(prepared.error ?: "", prepared.valid)
+        assertFalse(prepared.command.contains("-tags"))
+        assertTrue(prepared.command.contains("-ni"))
+        assertTrue(prepared.command.contains("-retries 0"))
+        assertTrue(prepared.command.contains("-u http://testphp.vulnweb.com"))
+
+        val root = java.nio.file.Files.createTempDirectory("nucdroid-templates").toFile()
+        try {
+            listOf("http/technologies", "http/misconfiguration", "http/exposures", "http/cves").forEach { rel ->
+                java.io.File(root, rel).mkdirs()
+            }
+            val tech = java.io.File(root, "http/technologies").absolutePath
+            val misconfig = java.io.File(root, "http/misconfiguration").absolutePath
+            val command = "nuclei -u http://testphp.vulnweb.com -t $tech -t $misconfig -severity info,low,medium,high,critical -jsonl -nc -duc -ni"
+            assertEquals(
+                listOf(tech, misconfig),
+                com.nucdroid.app.nuclei.NucleiManager.resolveTemplatePaths(root, command)
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun portTimeoutErrorGetsHumanExplanation() {
+        assertTrue(
+            com.nucdroid.app.nuclei.RequestErrorDetector.isPortTimeout(
+                "dial tcp 1.2.3.4:80: i/o timeout (port closed or filtered)"
+            )
+        )
+        assertFalse(
+            com.nucdroid.app.nuclei.RequestErrorDetector.isPortTimeout(
+                "dial tcp 1.2.3.4:80: connection refused"
+            )
+        )
+        assertTrue(
+            com.nucdroid.app.nuclei.RequestErrorDetector.PORT_TIMEOUT_MESSAGE
+                .startsWith("Target tidak menjawab di port ini")
+        )
+    }
+
+    @Test
+    fun targetCheckerReportsReachableStatusAndRefusedConnection() {
+        val server = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
+        val thread = thread(isDaemon = true) {
+            runCatching {
+                server.accept().use { socket ->
+                    readHeader(socket.getInputStream())
+                    val body = "ok"
+                    val response = "HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: text/plain\r\n" +
+                        "Content-Length: ${body.length}\r\n" +
+                        "Connection: close\r\n\r\n" +
+                        body
+                    socket.getOutputStream().write(response.toByteArray())
+                    socket.getOutputStream().flush()
+                }
+            }
+        }
+        try {
+            val ok = com.nucdroid.app.nuclei.TargetChecker.check("http://127.0.0.1:${server.localPort}/")
+            assertTrue(ok.summary, ok.reachable)
+            assertEquals(200, ok.statusCode)
+            assertTrue(ok.elapsedMs >= 0L)
+        } finally {
+            server.close()
+            thread.join(1000)
+        }
+
+        val closedPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        val refused = com.nucdroid.app.nuclei.TargetChecker.check("http://127.0.0.1:$closedPort/")
+        assertFalse(refused.summary, refused.reachable)
+        assertNotNull(refused.errorType)
+        assertTrue(refused.summary.isNotBlank())
+    }
+
+    @Test
     fun knowledgeContainsAllRequiredFlagsAndTemplateCategories() {
         val prompt = NucleiKnowledge.DEFAULT_SYSTEM_PROMPT
         val flags = listOf(
             "-u", "-l", "-t", "-tags", "-severity", "-type", "-etags", "-eid", "-id",
             "-c", "-bs", "-rl", "-timeout", "-retries", "-H", "-proxy", "-fr", "-jsonl",
-            "-o", "-silent", "-v", "-nc", "-stats", "-duc", "-as", "-passive", "-headless"
+            "-o", "-silent", "-v", "-nc", "-stats", "-duc", "-ni", "-as", "-passive", "-headless"
         )
         flags.forEach { flag -> assertTrue("Flag $flag hilang", prompt.contains(flag)) }
         listOf(
@@ -278,8 +379,9 @@ class CoreLogicTest {
         assertTrue(prompt.contains("-rl 50"))
         assertTrue(prompt.contains("-rl 10"))
         assertTrue(prompt.contains("-rl 150"))
-        assertTrue(prompt.contains("-jsonl -v -nc -duc"))
-        assertTrue(prompt.contains("-tags tech,misconfig,exposure"))
+        assertTrue(prompt.contains("-jsonl -nc -duc -ni"))
+        assertTrue(prompt.contains("http/technologies"))
+        assertTrue(prompt.contains("tanpa -tags"))
     }
 
     @Test

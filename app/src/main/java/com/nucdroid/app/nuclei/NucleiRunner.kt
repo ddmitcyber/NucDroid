@@ -22,6 +22,8 @@ class NucleiRunner(
         command: String,
         onProcessStarted: () -> Unit = {},
         onProcessExit: () -> Unit = {},
+        onFirstLog: () -> Unit = {},
+        onTemplatesLoaded: () -> Unit = {},
         onLine: (String, Boolean) -> Unit
     ): RunOutcome {
         val tokens = try {
@@ -43,7 +45,14 @@ class NucleiRunner(
         }
 
         val finalTokens = CommandValidator.ensureTemplatePathArgs(tokens, templatesPath)
-        return execute(finalTokens, onLine, onProcessStarted, onProcessExit)
+        return execute(
+            finalTokens,
+            onLine,
+            onProcessStarted,
+            onProcessExit,
+            onFirstLog,
+            onTemplatesLoaded
+        )
     }
 
     /** Tes koneksi: argumen sudah final (memakai file tech-detect.yaml spesifik). */
@@ -51,19 +60,30 @@ class NucleiRunner(
         template: File,
         onProcessStarted: () -> Unit = {},
         onProcessExit: () -> Unit = {},
+        onFirstLog: () -> Unit = {},
+        onTemplatesLoaded: () -> Unit = {},
         onLine: (String, Boolean) -> Unit
     ): RunOutcome {
         if (!template.isFile) {
             return RunOutcome(-1, false, "Template tech-detect.yaml tidak ditemukan")
         }
-        return execute(NucleiTestCommand.buildTokens(template), onLine, onProcessStarted, onProcessExit)
+        return execute(
+            NucleiTestCommand.buildTokens(template),
+            onLine,
+            onProcessStarted,
+            onProcessExit,
+            onFirstLog,
+            onTemplatesLoaded
+        )
     }
 
     private suspend fun execute(
         tokens: List<String>,
         onLine: (String, Boolean) -> Unit,
         onProcessStarted: () -> Unit,
-        onProcessExit: () -> Unit
+        onProcessExit: () -> Unit,
+        onFirstLog: () -> Unit = {},
+        onTemplatesLoaded: () -> Unit = {}
     ): RunOutcome = withContext(Dispatchers.IO) {
         stopRequested.set(false)
 
@@ -86,6 +106,21 @@ class NucleiRunner(
         val lastStderr = AtomicReference<String?>(null)
         val lastErrorStderr = AtomicReference<String?>(null)
         val readError = AtomicReference<String?>(null)
+        val firstLogSeen = AtomicBoolean(false)
+        val templatesLoadedSeen = AtomicBoolean(false)
+
+        fun observeLine(line: String) {
+            if (line.isBlank()) return
+            if (firstLogSeen.compareAndSet(false, true)) {
+                runCatching { onFirstLog() }
+            }
+            val lower = line.lowercase()
+            if (lower.contains("templates loaded") || lower.contains("executing")) {
+                if (templatesLoadedSeen.compareAndSet(false, true)) {
+                    runCatching { onTemplatesLoaded() }
+                }
+            }
+        }
 
         coroutineScope {
             // Dua coroutine terpisah: stdout dan stderr dibaca benar-benar paralel.
@@ -94,6 +129,7 @@ class NucleiRunner(
                     process.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                         while (true) {
                             val line = reader.readLine() ?: break
+                            observeLine(line)
                             runCatching { onLine(line, false) }
                         }
                     }
@@ -119,6 +155,7 @@ class NucleiRunner(
                             if (line.contains("no templates provided for scan", ignoreCase = true)) {
                                 noTemplatesError.set(true)
                             }
+                            observeLine(line)
                             runCatching { onLine(line, true) }
                         }
                     }

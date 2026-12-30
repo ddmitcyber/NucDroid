@@ -9,15 +9,22 @@ import com.nucdroid.app.data.SettingsStore
 import com.nucdroid.app.data.local.AppDatabase
 import com.nucdroid.app.nuclei.NucleiManager
 import com.nucdroid.app.nuclei.NucleiRunner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 class NucDroidApp : Application() {
     lateinit var container: AppContainer
         private set
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        // Isi cache daftar file template per subfolder saat aplikasi dibuka.
+        appScope.launch { container.nucleiManager.warmTemplateCache() }
     }
 }
 
